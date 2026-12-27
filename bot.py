@@ -15,7 +15,6 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
 
 genai.configure(api_key=GEMINI_KEY)
-# اگر مدل خاصی خطا داد، می‌توانی در Secrets متغیر GEMINI_MODEL را تنظیم کنی
 MODEL_NAME = os.environ.get("GEMINI_MODEL", "gemini-1.5-flash")
 model = genai.GenerativeModel(MODEL_NAME)
 
@@ -32,22 +31,22 @@ GRADE_NAMES = {
     9: "نهم", 10: "دهم", 11: "یازدهم", 12: "دوازدهم"
 }
 
-GRADE_KEYWORDS = {
-    1: ["اول دبستان", "پایه اول", "اول ابتدایی", "(اول)"],
-    2: ["دوم دبستان", "پایه دوم", "دوم ابتدایی", "(دوم)"],
-    3: ["سوم دبستان", "پایه سوم", "سوم ابتدایی", "(سوم)"],
-    4: ["چهارم دبستان", "پایه چهارم", "چهارم ابتدایی", "(چهارم)"],
-    5: ["پنجم دبستان", "پایه پنجم", "پنجم ابتدایی", "(پنجم)"],
-    6: ["ششم دبستان", "پایه ششم", "ششم ابتدایی", "(ششم)"],
-    7: ["هفتم", "پایه هفتم"],
-    8: ["هشتم", "پایه هشتم"],
-    9: ["نهم", "پایه نهم"],
-    10: ["دهم", "پایه دهم"],
-    11: ["یازدهم", "پایه یازدهم"],
-    12: ["دوازدهم", "پایه دوازدهم"],
+# آدرس صفحه‌ی هر دوره برای خواندن لیست کتاب‌ها
+CATEGORY_URLS = {
+    1: f"{BASE}/category/دوره/دوره-آموزش-ابتدایی",
+    2: f"{BASE}/category/دوره/دوره-آموزش-ابتدایی",
+    3: f"{BASE}/category/دوره/دوره-آموزش-ابتدایی",
+    4: f"{BASE}/category/دوره/دوره-آموزش-ابتدایی",
+    5: f"{BASE}/category/دوره/دوره-آموزش-ابتدایی",
+    6: f"{BASE}/category/دوره/دوره-آموزش-ابتدایی",
+    7: f"{BASE}/category/دوره/دوره-اول-متوسطه-جدید",
+    8: f"{BASE}/category/دوره/دوره-اول-متوسطه-جدید",
+    9: f"{BASE}/category/دوره/دوره-اول-متوسطه-جدید",
+    10: f"{BASE}/category/دوره/دوره-دوم-متوسطه",
+    11: f"{BASE}/category/دوره/دوره-دوم-متوسطه",
+    12: f"{BASE}/category/دوره/دوره-دوم-متوسطه",
 }
 
-CATALOG = None
 PDF_CACHE = {}
 CHAPTER_CACHE = {}
 
@@ -56,50 +55,35 @@ def fetch(url):
     r.raise_for_status()
     return r
 
-def get_catalog():
-    global CATALOG
-    if CATALOG is not None:
-        return CATALOG
+def get_books_for_grade(grade):
+    """لیست کتاب‌های یک پایه را از صفحه‌ی دوره‌ی مربوطه برمی‌گرداند."""
+    url = CATEGORY_URLS.get(grade)
+    if not url:
+        return []
+    try:
+        r = fetch(url)
+    except Exception as e:
+        print(f"خطا در دریافت {url}: {e}")
+        return []
+    soup = BeautifulSoup(r.text, "html.parser")
     books = []
     seen = set()
-    for page in range(0, 10):
-        url = f"{BASE}/books" if page == 0 else f"{BASE}/books?page={page}"
-        try:
-            r = fetch(url)
-        except Exception:
-            break
-        soup = BeautifulSoup(r.text, "html.parser")
-        found = 0
-        for a in soup.find_all("a", href=True):
-            href = a["href"]
-            m = re.search(r"/books/(\d+)", href)
-            if not m:
-                continue
-            bid = m.group(1)
-            if bid in seen:
-                continue
-            title = a.get_text(" ", strip=True)
-            if len(title) < 2:
-                continue
-            card = a.find_parent(["div", "article", "li", "tr"]) or a.parent
-            text = card.get_text(" ", strip=True) if card else title
-            seen.add(bid)
-            books.append({"id": bid, "title": title[:80], "text": text})
-            found += 1
-        if found == 0:
-            break
-    CATALOG = books
-    return CATALOG
-
-def filter_books(grade):
-    books = get_catalog()
-    kws = GRADE_KEYWORDS.get(grade, [])
-    out = []
-    for b in books:
-        t = b["text"]
-        if any(k in t for k in kws):
-            out.append(b)
-    return out[:20]
+    # تمام لینک‌هایی که به صفحه‌ی یک کتاب اشاره می‌کنند
+    for a in soup.find_all("a", href=True):
+        href = a["href"]
+        m = re.search(r"/books/(\d+)", href)
+        if not m:
+            continue
+        bid = m.group(1)
+        if bid in seen:
+            continue
+        title = a.get_text(" ", strip=True)
+        if len(title) < 2:
+            continue
+        seen.add(bid)
+        books.append({"id": bid, "title": title[:80]})
+    print(f"پایه {grade}: {len(books)} کتاب پیدا شد.")
+    return books
 
 def get_pdf_url(book_id):
     url = f"{BASE}/books/{book_id}"
@@ -140,7 +124,6 @@ def extract_chapters(pdf_path):
         full_text = ""
         for p in pdf.pages:
             full_text += (p.extract_text() or "") + "\n"
-    # پیدا کردن سرتیتر فصل‌ها یا درس‌ها
     pattern = re.compile(
         r"(?m)^\s*((?:فصل|درس|بخش)\s*"
         r"(?:[0-9۰-۹]+|اول|دوم|سوم|چهارم|پنجم|ششم|هفتم|هشتم|نهم|دهم|یازدهم|دوازدهم)"
@@ -156,7 +139,6 @@ def extract_chapters(pdf_path):
             if len(text) > 200:
                 chapters.append({"title": title[:60], "text": text})
     if not chapters:
-        # اگر سرتیتر پیدا نشد، کتاب را به چند بخش مساوی تقسیم کن
         chunk_size = max(len(full_text) // 5, 5000)
         for i in range(5):
             part = full_text[i * chunk_size:(i + 1) * chunk_size]
@@ -169,13 +151,11 @@ def generate_questions(grade, book_title, chapter_title, chapter_text, n):
     snippet = chapter_text[:12000]
     prompt = f"""تو یک معلم پایه {GRADE_NAMES.get(grade, str(grade))} هستی.
 از کتاب «{book_title}» و فصل «{chapter_title}»، دقیقاً {n} سوال چهارگزینه‌ای بساز.
-
 قواعد:
 - سطح سوال مناسب دانش‌آموز پایه {grade} باشد.
 - ۴ گزینه بده و فقط یک گزینه درست باشد.
 - خروجی فقط JSON معتبر باشد، بدون ``` و بدون توضیح اضافه:
 [{{"q":"متن سوال","options":["گزینه ۱","گزینه ۲","گزینه ۳","گزینه ۴"],"answer":0,"explain":"توضیح کوتاه"}}]
-
 متن فصل:
 {snippet}
 """
@@ -219,12 +199,14 @@ async def on_grade(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     grade = int(q.data.split(":")[1])
     await q.edit_message_text(f"در حال پیدا کردن کتاب‌های {GRADE_NAMES[grade]}...")
     try:
-        books = await asyncio.to_thread(filter_books, grade)
+        books = await asyncio.to_thread(get_books_for_grade, grade)
     except Exception as e:
         await q.edit_message_text(f"خطا در دریافت فهرست: {e}")
         return
     if not books:
-        await q.edit_message_text("کتابی برای این پایه پیدا نشد.")
+        await q.edit_message_text(
+            "کتابی برای این پایه پیدا نشد. لطفاً چند لحظه بعد دوباره تلاش کن."
+        )
         return
     kb = [
         [InlineKeyboardButton(b["title"], callback_data=f"b:{b['id']}:{grade}")]

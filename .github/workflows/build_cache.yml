@@ -1,0 +1,31 @@
+name: Build Textbook Cache
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - run: pip install -r requirements.txt
+
+      - name: Build books and chapters cache
+        run: python build_cache.py
+
+      - name: Commit cache files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/books.json data/chapters.json.gz || true
+          git commit -m "Update textbook cache" || echo "No changes"
+          git push || echo "Push skipped"

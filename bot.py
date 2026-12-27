@@ -2,16 +2,19 @@ import os
 import re
 import json
 import html
+import time
 import asyncio
 import requests
-import fitz  # PyMuPDF - بسیار سریع
+import fitz  # PyMuPDF برای استخراج سریع متن
 import google.generativeai as genai
 import arabic_reshaper
 from bidi.algorithm import get_display
 from bs4 import BeautifulSoup
-from urllib.parse import urljoin
+from urllib.parse import urljoin, quote
 from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import A4
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ApplicationBuilder, CommandHandler, CallbackQueryHandler, ContextTypes
 
@@ -23,7 +26,8 @@ MODEL_NAME = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
 model = genai.GenerativeModel(MODEL_NAME)
 
 BASE = "http://www.chap.sch.ir"
-PRIMARY_URL = f"{BASE}/category/دوره/دوره-آموزش-ابتدایی"
+PRIMARY_PATH = "/category/دوره/دوره-آموزش-ابتدایی"
+PRIMARY_URL = BASE + quote(PRIMARY_PATH)
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 "
@@ -55,7 +59,7 @@ BOOK_ID_CACHE = {}
 BOOK_TITLE_CACHE = {}
 PDF_CACHE = {}
 CHAPTER_CACHE = {}
-QUIZ_CACHE = {}
+FONTS_REGISTERED = False
 
 FONT_REG = "cache/Vazirmatn-Regular.ttf"
 FONT_BOLD = "cache/Vazirmatn-Bold.ttf"
@@ -66,20 +70,31 @@ def fetch(url):
     return r
 
 def ensure_fonts():
-    """دانلود فونت فارسی در صورت نبود"""
+    """دانلود فونت فارسی در صورت نبود یا خراب بودن فایل"""
     files = {
         FONT_REG: "https://raw.githubusercontent.com/rastikerdar/vazirmatn/master/fonts/ttf/Vazirmatn-Regular.ttf",
         FONT_BOLD: "https://raw.githubusercontent.com/rastikerdar/vazirmatn/master/fonts/ttf/Vazirmatn-Bold.ttf",
     }
     for path, url in files.items():
-        if not os.path.exists(path):
+        if (not os.path.exists(path)) or (os.path.getsize(path) < 10000):
             try:
                 r = requests.get(url, timeout=60)
                 r.raise_for_status()
                 with open(path, "wb") as f:
                     f.write(r.content)
+                print("فونت دانلود شد:", path)
             except Exception as e:
                 print("خطا در دانلود فونت:", e)
+
+def register_fonts():
+    """ثبت فونت‌ها در ReportLab پیش از ساخت PDF"""
+    global FONTS_REGISTERED
+    if FONTS_REGISTERED:
+        return
+    ensure_fonts()
+    pdfmetrics.registerFont(TTFont("Vazirmatn-Regular", FONT_REG))
+    pdfmetrics.registerFont(TTFont("Vazirmatn-Bold", FONT_BOLD))
+    FONTS_REGISTERED = True
 
 def fa(text):
     """شکل‌دهی و راست‌چین کردن متن فارسی برای PDF"""
@@ -241,7 +256,6 @@ def generate_questions(grade, book_title, chapter_title, chapter_text, n):
         except Exception as e:
             err = str(e)
             if "429" in err and attempt == 0:
-                import time
                 time.sleep(30)
                 continue
             raise e
@@ -281,7 +295,7 @@ def wrap_persian(text, font_name, font_size, max_width, c):
     return lines
 
 def create_quiz_pdf(out_path, grade_label, subject_label, chapter_title, questions, school_name="آموزشگاه"):
-    ensure_fonts()
+    register_fonts()  # ثبت فونت‌ها پیش از ساخت PDF
     c = canvas.Canvas(out_path, pagesize=A4)
     W, H = A4
     margin = 40
@@ -353,7 +367,7 @@ def create_quiz_pdf(out_path, grade_label, subject_label, chapter_title, questio
     c.save()
     return out_path
 
-# ---------------- handlers ----------------
+# ---------------- هندلرهای تلگرام ----------------
 
 async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     kb = [[InlineKeyboardButton("ورود به ربات طراحی سوال هوشمند", callback_data="enter")]]

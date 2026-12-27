@@ -1,5 +1,8 @@
 python-telegram-bot
 google-generativeai
-pdfplumber
+pymupdf
 requests
 beautifulsoup4
+reportlab
+arabic-reshaper
+python-bidi

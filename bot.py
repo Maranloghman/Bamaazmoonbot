@@ -4,10 +4,14 @@ import json
 import html
 import asyncio
 import requests
-import pdfplumber
+import fitz  # PyMuPDF - بسیار سریع
 import google.generativeai as genai
+import arabic_reshaper
+from bidi.algorithm import get_display
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin
+from reportlab.pdfgen import canvas
+from reportlab.lib.pagesizes import A4
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ApplicationBuilder, CommandHandler, CallbackQueryHandler, ContextTypes
 
@@ -51,14 +55,40 @@ BOOK_ID_CACHE = {}
 BOOK_TITLE_CACHE = {}
 PDF_CACHE = {}
 CHAPTER_CACHE = {}
+QUIZ_CACHE = {}
+
+FONT_REG = "cache/Vazirmatn-Regular.ttf"
+FONT_BOLD = "cache/Vazirmatn-Bold.ttf"
 
 def fetch(url):
     r = requests.get(url, headers=HEADERS, timeout=30)
     r.raise_for_status()
     return r
 
+def ensure_fonts():
+    """دانلود فونت فارسی در صورت نبود"""
+    files = {
+        FONT_REG: "https://raw.githubusercontent.com/rastikerdar/vazirmatn/master/fonts/ttf/Vazirmatn-Regular.ttf",
+        FONT_BOLD: "https://raw.githubusercontent.com/rastikerdar/vazirmatn/master/fonts/ttf/Vazirmatn-Bold.ttf",
+    }
+    for path, url in files.items():
+        if not os.path.exists(path):
+            try:
+                r = requests.get(url, timeout=60)
+                r.raise_for_status()
+                with open(path, "wb") as f:
+                    f.write(r.content)
+            except Exception as e:
+                print("خطا در دانلود فونت:", e)
+
+def fa(text):
+    """شکل‌دهی و راست‌چین کردن متن فارسی برای PDF"""
+    try:
+        return get_display(arabic_reshaper.reshape(str(text)))
+    except Exception:
+        return str(text)
+
 def get_primary_catalog():
-    """گرفتن فهرست کل کتاب‌های دوره ابتدایی"""
     global CATALOG
     if CATALOG is not None:
         return CATALOG
@@ -92,11 +122,9 @@ def get_primary_catalog():
         if found == 0:
             break
     CATALOG = books
-    print(f"تعداد کل کتاب‌های ابتدایی پیدا شده: {len(CATALOG)}")
     return CATALOG
 
 def find_book_id(grade, subject_key):
-    """پیدا کردن شناسه کتاب بر اساس پایه و درس"""
     cache_key = (grade, subject_key)
     if cache_key in BOOK_ID_CACHE:
         return BOOK_ID_CACHE[cache_key]
@@ -108,13 +136,10 @@ def find_book_id(grade, subject_key):
     candidates = []
     for b in books:
         full = (b["title"] + " " + b["text"]).strip()
-        # فیلتر پایه
         if not any(gk in full for gk in grade_kws):
             continue
-        # فیلتر درس
         if not any(sk in full for sk in subj_kws):
             continue
-        # برای فارسی، کتاب نگارش را جدا کن
         if subject_key == "farsi" and "نگارش" in full:
             continue
         candidates.append(b)
@@ -122,7 +147,6 @@ def find_book_id(grade, subject_key):
     if not candidates:
         return None
 
-    # انتخاب بهترین گزینه (ترجیح عنوان کوتاه‌تر و دقیق‌تر)
     candidates.sort(key=lambda x: len(x["title"]))
     chosen = candidates[0]
     BOOK_ID_CACHE[cache_key] = chosen["id"]
@@ -162,15 +186,14 @@ def download_pdf(book_id):
     return path
 
 def extract_chapters(pdf_path):
+    """استخراج سریع فصل‌ها با PyMuPDF"""
     if pdf_path in CHAPTER_CACHE:
         return CHAPTER_CACHE[pdf_path]
 
-    with pdfplumber.open(pdf_path) as pdf:
-        full_text = ""
-        for p in pdf.pages:
-            full_text += (p.extract_text() or "") + "\n"
+    doc = fitz.open(pdf_path)
+    full_text = "\n".join(page.get_text("text") for page in doc)
+    doc.close()
 
-    # پیدا کردن سرتیتر فصل‌ها یا درس‌ها
     pattern = re.compile(
         r"(?m)^\s*((?:فصل|درس|بخش)\s*"
         r"(?:[0-9۰-۹]+|اول|دوم|سوم|چهارم|پنجم|ششم|هفتم|هشتم|نهم|دهم|یازدهم|دوازدهم)"
@@ -188,7 +211,6 @@ def extract_chapters(pdf_path):
                 chapters.append({"title": title[:55], "text": text})
 
     if not chapters:
-        # اگر سرتیتر پیدا نشد، کتاب را به چند بخش مساوی تقسیم کن
         chunk_size = max(len(full_text) // 5, 5000)
         for i in range(5):
             part = full_text[i * chunk_size:(i + 1) * chunk_size]
@@ -202,16 +224,15 @@ def generate_questions(grade, book_title, chapter_title, chapter_text, n):
     snippet = chapter_text[:12000]
     prompt = f"""تو یک معلم {GRADE_NAMES.get(grade, str(grade))} هستی.
 از کتاب «{book_title}» و فصل/درس «{chapter_title}»، دقیقاً {n} سوال چهارگزینه‌ای بساز.
-
 قواعد:
 - سطح سوال مناسب دانش‌آموز {GRADE_NAMES.get(grade, str(grade))} باشد.
 - ۴ گزینه بده و فقط یک گزینه درست باشد.
 - خروجی فقط JSON معتبر باشد، بدون ``` و بدون توضیح اضافه:
 [{{"q":"متن سوال","options":["گزینه ۱","گزینه ۲","گزینه ۳","گزینه ۴"],"answer":0,"explain":"توضیح کوتاه"}}]
-
 متن فصل:
 {snippet}
 """
+    raw = ""
     for attempt in range(2):
         try:
             resp = model.generate_content(prompt)
@@ -220,7 +241,6 @@ def generate_questions(grade, book_title, chapter_title, chapter_text, n):
         except Exception as e:
             err = str(e)
             if "429" in err and attempt == 0:
-                # صبر برای پر شدن سهمیه دقیقه‌ای
                 import time
                 time.sleep(30)
                 continue
@@ -243,6 +263,95 @@ def generate_questions(grade, book_title, chapter_title, chapter_text, n):
         ):
             valid.append(q)
     return valid[:n]
+
+def wrap_persian(text, font_name, font_size, max_width, c):
+    words = str(text).split()
+    lines = []
+    cur = ""
+    for w in words:
+        test = (cur + " " + w).strip()
+        width = c.stringWidth(fa(test), font_name, font_size)
+        if width <= max_width or not cur:
+            cur = test
+        else:
+            lines.append(cur)
+            cur = w
+    if cur:
+        lines.append(cur)
+    return lines
+
+def create_quiz_pdf(out_path, grade_label, subject_label, chapter_title, questions, school_name="آموزشگاه"):
+    ensure_fonts()
+    c = canvas.Canvas(out_path, pagesize=A4)
+    W, H = A4
+    margin = 40
+    y = H - 50
+
+    c.setFont("Vazirmatn-Bold", 16)
+    c.drawRightString(W - margin, y, fa(f"دفترچه سوال - {subject_label} {grade_label}"))
+    y -= 28
+
+    c.setFont("Vazirmatn-Regular", 11)
+    c.drawRightString(W - margin, y, fa(f"نام آموزشگاه: {school_name}"))
+    c.drawString(margin, y, fa("نام دانش‌آموز: ......................."))
+    y -= 20
+    c.drawRightString(W - margin, y, fa(f"فصل/درس: {chapter_title}"))
+    y -= 20
+    c.line(margin, y, W - margin, y)
+    y -= 30
+
+    for i, q in enumerate(questions, 1):
+        q_lines = wrap_persian(f"سوال {i}: {q['q']}", "Vazirmatn-Bold", 11, W - 2 * margin, c)
+        if y - len(q_lines) * 18 < 70:
+            c.showPage()
+            y = H - 50
+            c.setFont("Vazirmatn-Regular", 11)
+        for line in q_lines:
+            c.setFont("Vazirmatn-Bold", 11)
+            c.drawRightString(W - margin, y, fa(line))
+            y -= 18
+
+        for j, opt in enumerate(q["options"]):
+            opt_txt = f"{j+1}) {opt}"
+            opt_lines = wrap_persian(opt_txt, "Vazirmatn-Regular", 10.5, W - 2 * margin - 20, c)
+            if y - len(opt_lines) * 16 < 60:
+                c.showPage()
+                y = H - 50
+                c.setFont("Vazirmatn-Regular", 10.5)
+            for line in opt_lines:
+                c.setFont("Vazirmatn-Regular", 10.5)
+                c.drawRightString(W - margin - 15, y, fa(line))
+                y -= 16
+        y -= 8
+
+    # صفحه پاسخنامه
+    c.showPage()
+    y = H - 50
+    c.setFont("Vazirmatn-Bold", 16)
+    c.drawRightString(W - margin, y, fa("پاسخنامه تشریحی"))
+    y -= 30
+    for i, q in enumerate(questions, 1):
+        ans = q["options"][q["answer"]]
+        explain = q.get("explain", "")
+        line = f"سوال {i}: گزینه {q['answer']+1}) {ans}"
+        lines = wrap_persian(line, "Vazirmatn-Bold", 11, W - 2 * margin, c)
+        if y - (len(lines) + 2) * 18 < 60:
+            c.showPage()
+            y = H - 50
+        for l in lines:
+            c.setFont("Vazirmatn-Bold", 11)
+            c.drawRightString(W - margin, y, fa(l))
+            y -= 18
+        if explain:
+            elines = wrap_persian(f"توضیح: {explain}", "Vazirmatn-Regular", 10, W - 2 * margin, c)
+            for l in elines:
+                c.setFont("Vazirmatn-Regular", 10)
+                c.drawRightString(W - margin, y, fa(l))
+                y -= 16
+        y -= 8
+
+    c.save()
+    return out_path
 
 # ---------------- handlers ----------------
 
@@ -277,7 +386,7 @@ async def on_grade(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("تعلیمات اجتماعی", callback_data=f"subj:social:{grade}")],
     ]
     await q.edit_message_text(
-        f"پایه {GRADE_NAMES[grade]} انتخاب شد.\nلطفاً درس مورد نظر را انتخاب کنید:",
+        f"{GRADE_NAMES[grade]} انتخاب شد.\nلطفاً درس مورد نظر را انتخاب کنید:",
         reply_markup=InlineKeyboardMarkup(kb)
     )
 
@@ -288,7 +397,7 @@ async def on_subject(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     grade = int(grade_str)
     subj_label = SUBJECTS[subj_key]["label"]
 
-    await q.edit_message_text(f"در حال پیدا کردن کتاب {subj_label} {GRADE_NAMES[grade]}... ⏳")
+    await q.edit_message_text(f"در حال آماده‌سازی کتاب {subj_label} {GRADE_NAMES[grade]}... ⏳")
 
     try:
         book_id = await asyncio.to_thread(find_book_id, grade, subj_key)
@@ -339,7 +448,7 @@ async def on_count(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     idx = int(idx_str)
     n = int(n_str)
 
-    await q.edit_message_text("در حال طراحی سوال با هوش مصنوعی... ⏳")
+    await q.edit_message_text("در حال طراحی سوال و ساخت فایل PDF... ⏳")
 
     try:
         book_id = await asyncio.to_thread(find_book_id, grade, subj_key)
@@ -363,19 +472,35 @@ async def on_count(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("سوالی تولید نشد. دوباره تلاش کنید.")
         return
 
-    await q.edit_message_text(f"✅ {len(qs)} سوال طراحی شد برای «{ch['title']}»")
+    await q.edit_message_text("در حال ساخت فایل PDF... ⏳")
 
-    for i, item in enumerate(qs, 1):
-        opts = "\n".join(
-            f"{j+1}) {html.escape(str(o))}" for j, o in enumerate(item["options"])
+    try:
+        pdf_out = f"cache/quiz_{update.effective_chat.id}.pdf"
+        await asyncio.to_thread(
+            create_quiz_pdf,
+            pdf_out,
+            GRADE_NAMES[grade],
+            SUBJECTS[subj_key]["label"],
+            ch["title"],
+            qs,
+            "آموزشگاه"
         )
-        ans_txt = f"{item['answer']+1}) {item['options'][item['answer']]}"
-        explain = html.escape(item.get("explain", ""))
-        msg = (
-            f"❓ <b>سوال {i}</b>\n{html.escape(item['q'])}\n\n{opts}\n\n"
-            f"✅ جواب: <tg-spoiler>{html.escape(ans_txt)}\n💡 {explain}</tg-spoiler>"
+    except Exception as e:
+        await q.edit_message_text(f"خطا در ساخت PDF: {e}")
+        return
+
+    await q.edit_message_text(f"✅ {len(qs)} سوال طراحی شد و فایل PDF آماده است.")
+
+    with open(pdf_out, "rb") as f:
+        await update.effective_chat.send_document(
+            document=f,
+            filename=f"quiz_{GRADE_NAMES[grade]}_{SUBJECTS[subj_key]['label']}.pdf",
+            caption=(
+                f"📚 {SUBJECTS[subj_key]['label']} - {GRADE_NAMES[grade]}\n"
+                f"📖 {ch['title']}\n"
+                f"❓ تعداد سوال: {len(qs)}"
+            )
         )
-        await update.effective_chat.send_message(msg, parse_mode="HTML")
 
 def main():
     app = ApplicationBuilder().token(BOT_TOKEN).build()

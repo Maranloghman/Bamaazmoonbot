@@ -65,17 +65,22 @@ FONTS_REGISTERED = False
 FONT_REG = "cache/Vazirmatn-Regular.ttf"
 FONT_BOLD = "cache/Vazirmatn-Bold.ttf"
 
-# پالت رنگی طراحی
-COLOR_PRIMARY = HexColor("#1E3A8A")      # سرمه‌ای اصلی
-COLOR_ACCENT = HexColor("#2563EB")       # آبی روشن‌تر
-COLOR_GOLD = HexColor("#D97706")         # طلایی/نارنجی
-COLOR_LIGHT_BG = HexColor("#F1F5F9")     # خاکستری خیلی روشن
-COLOR_BLUE_BG = HexColor("#EFF6FF")      # آبی خیلی ملایم
-COLOR_GREEN_BG = HexColor("#ECFDF5")     # سبز ملایم
-COLOR_GREEN = HexColor("#059669")        # سبز اصلی
-COLOR_TEXT = HexColor("#1E293B")         # متن اصلی
-COLOR_MUTED = HexColor("#64748B")        # متن فرعی
-COLOR_BORDER = HexColor("#CBD5E1")       # خطوط و کادرها
+# پالت رنگی طراحی حرفه‌ای
+COLOR_PRIMARY = HexColor("#1E3A8A")      # سرمه‌ای لوکس
+COLOR_PRIMARY_DARK = HexColor("#172554")
+COLOR_ACCENT = HexColor("#2563EB")       # آبی روشن
+COLOR_GOLD = HexColor("#D97706")         # طلایی
+COLOR_GOLD_LIGHT = HexColor("#FEF3C7")
+COLOR_LIGHT_BG = HexColor("#F8FAFC")
+COLOR_BLUE_BG = HexColor("#EFF6FF")
+COLOR_BLUE_BORDER = HexColor("#BFDBFE")
+COLOR_GREEN_BG = HexColor("#ECFDF5")
+COLOR_GREEN_BORDER = HexColor("#A7F3D0")
+COLOR_GREEN = HexColor("#059669")
+COLOR_TEXT = HexColor("#1E293B")
+COLOR_MUTED = HexColor("#64748B")
+COLOR_BORDER = HexColor("#CBD5E1")
+COLOR_SHADOW = HexColor("#E2E8F0")
 COLOR_WHITE = white
 
 FA_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
@@ -114,14 +119,13 @@ def register_fonts():
     FONTS_REGISTERED = True
 
 def fa(text):
-    """تبدیل اعداد به فارسی + شکل‌دهی و چیدمان راست‌به‌چپ"""
     s = to_fa_digits(str(text))
     try:
         return get_display(arabic_reshaper.reshape(s))
     except Exception:
         return s
 
-# ---------------- بخش اسکرپ و هوش مصنوعی ----------------
+# ---------------- بخش دریافت کتاب و هوش مصنوعی ----------------
 
 def get_primary_catalog():
     global CATALOG
@@ -260,8 +264,9 @@ def generate_questions(grade, book_title, chapter_title, chapter_text, n):
 از کتاب «{book_title}» و فصل/درس «{chapter_title}»، دقیقاً {n} سوال چهارگزینه‌ای بساز.
 قواعد:
 - سطح سوال مناسب دانش‌آموز {GRADE_NAMES.get(grade, str(grade))} باشد.
-- ۴ گزینه بده و فقط یک گزینه درست باشد.
-- متن گزینه‌ها کوتاه و بدون شماره‌گذاری باشد.
+- دقیقاً ۴ گزینه بده، همه گزینه‌ها متن واقعی و غیرخالی داشته باشند.
+- گزینه‌ها کوتاه و بدون شماره‌گذاری (بدون الف، ب، ۱، ۲ و...) باشند.
+- فقط یک گزینه درست باشد.
 - خروجی فقط JSON معتبر باشد، بدون ``` و بدون توضیح اضافه:
 [{{"q":"متن سوال","options":["گزینه ۱","گزینه ۲","گزینه ۳","گزینه ۴"],"answer":0,"explain":"توضیح کوتاه"}}]
 متن فصل:
@@ -288,20 +293,26 @@ def generate_questions(grade, book_title, chapter_title, chapter_text, n):
 
     valid = []
     for q in data:
+        opts = q.get("options")
         if (
-            isinstance(q.get("q"), str)
-            and isinstance(q.get("options"), list)
-            and len(q["options"]) == 4
+            isinstance(q.get("q"), str) and q["q"].strip()
+            and isinstance(opts, list) and len(opts) == 4
+            and all(isinstance(o, str) and o.strip() for o in opts)
             and isinstance(q.get("answer"), int)
             and 0 <= q["answer"] < 4
         ):
+            # پاکسازی حروف اضافه از ابتدای گزینه‌ها در صورت وجود
+            cleaned = [re.sub(r"^\s*(?:[الفبجد۱-۴1-4]\s*[\)\-\.])\s*", "", o.strip()) for o in opts]
+            q["options"] = cleaned
+            if not q.get("explain"):
+                q["explain"] = ""
             valid.append(q)
     return valid[:n]
 
-# ---------------- ابزارهای طراحی PDF ----------------
+# ---------------- ابزارهای طراحی حرفه‌ای PDF ----------------
 
 class DesignedCanvas(canvas.Canvas):
-    """کلاس کانواس سفارشی برای افزودن خودکار پاصفحه و شماره صفحه به همه صفحات"""
+    """کانواس سفارشی برای افزودن پاصفحه و شماره صفحه به تمام صفحات (شامل صفحه آخر)"""
     def __init__(self, *args, footer_subject="", **kwargs):
         canvas.Canvas.__init__(self, *args, **kwargs)
         self._saved_page_states = []
@@ -312,6 +323,8 @@ class DesignedCanvas(canvas.Canvas):
         self._startPage()
 
     def save(self):
+        # ثبت آخرین صفحه قبل از بستن فایل
+        self._saved_page_states.append(dict(self.__dict__))
         num_pages = len(self._saved_page_states)
         for state in self._saved_page_states:
             self.__dict__.update(state)
@@ -322,33 +335,31 @@ class DesignedCanvas(canvas.Canvas):
     def _draw_footer(self, page_count):
         W, H = A4
         margin = 40
-        # خط تزئینی بالا و پایین پاصفحه
+        # خطوط تزئینی پاصفحه
         self.setStrokeColor(COLOR_BORDER)
         self.setLineWidth(0.7)
-        self.line(margin, 42, W - margin, 42)
-        # خط کوتاه رنگی وسط
-        self.setStrokeColor(COLOR_PRIMARY)
-        self.setLineWidth(2)
-        self.line(W / 2 - 35, 42, W / 2 + 35, 42)
+        self.line(margin, 44, W - margin, 44)
+        self.setStrokeColor(COLOR_GOLD)
+        self.setLineWidth(1.8)
+        self.line(W / 2 - 30, 44, W / 2 + 30, 44)
 
-        self.setFont("Vazirmatn-Regular", 8.5)
+        self.setFont("Vazirmatn-Bold", 8.5)
+        self.setFillColor(COLOR_PRIMARY)
+        self.drawCentredString(W / 2, 29, fa(f"صفحه {self._pageNumber} از {page_count}"))
+
+        self.setFont("Vazirmatn-Regular", 8)
         self.setFillColor(COLOR_MUTED)
-        page_txt = fa(f"صفحه {self._pageNumber} از {page_count}")
-        self.drawCentredString(W / 2, 28, page_txt)
-
         if self.footer_subject:
-            self.drawRightString(W - margin, 28, fa(self.footer_subject))
-        self.drawString(margin, 28, fa("ربات هوشمند طراحی سوال"))
+            self.drawRightString(W - margin, 29, fa(self.footer_subject))
+        self.drawString(margin, 29, fa("ربات هوشمند طراحی سوال | طراحی اختصاصی"))
 
-def draw_rounded_box(c, x, y, w, h, r=8, fill_color=None, stroke_color=None, line_width=1, dash=None):
+def draw_rounded_box(c, x, y, w, h, r=8, fill_color=None, stroke_color=None, line_width=1):
     c.saveState()
     if fill_color is not None:
         c.setFillColor(fill_color)
     if stroke_color is not None:
         c.setStrokeColor(stroke_color)
         c.setLineWidth(line_width)
-        if dash:
-            c.setDash(dash)
     c.roundRect(x, y, w, h, r, stroke=1 if stroke_color else 0, fill=1 if fill_color else 0)
     c.restoreState()
 
@@ -370,92 +381,102 @@ def wrap_persian(text, font_name, font_size, max_width, c):
 def draw_page_header(c, subject_label, grade_label, chapter_title):
     W, H = A4
     margin = 40
-    # بنر بالای صفحه
-    banner_h = 62
-    banner_y = H - margin - banner_h
-    draw_rounded_box(c, margin, banner_y, W - 2 * margin, banner_h, r=12, fill_color=COLOR_PRIMARY)
-    # نوار طلایی کوچک تزئینی
-    draw_rounded_box(c, margin, banner_y, 14, banner_h, r=6, fill_color=COLOR_GOLD)
+    # سایه بنر
+    banner_h = 68
+    banner_y = H - 32 - banner_h
+    draw_rounded_box(c, margin + 2, banner_y - 3, W - 2 * margin, banner_h, r=14, fill_color=COLOR_SHADOW)
+    # بنر اصلی
+    draw_rounded_box(c, margin, banner_y, W - 2 * margin, banner_h, r=14, fill_color=COLOR_PRIMARY)
+    # نوار طلایی تزئینی سمت راست بنر
+    draw_rounded_box(c, W - margin - 16, banner_y, 16, banner_h, r=10, fill_color=COLOR_GOLD)
+    # نوار طلایی کوچک سمت چپ
+    draw_rounded_box(c, margin, banner_y, 8, banner_h, r=6, fill_color=COLOR_GOLD)
 
     c.setFillColor(COLOR_WHITE)
-    c.setFont("Vazirmatn-Bold", 15)
-    c.drawRightString(W - margin - 18, banner_y + 36, fa(f"دفترچه آزمون {subject_label}"))
+    c.setFont("Vazirmatn-Bold", 15.5)
+    c.drawRightString(W - margin - 28, banner_y + 40, fa(f"دفترچه آزمون {subject_label}"))
     c.setFont("Vazirmatn-Regular", 10.5)
-    c.drawRightString(W - margin - 18, banner_y + 16, fa(f"{grade_label}  |  {chapter_title}"))
+    c.setFillColor(HexColor("#DBEAFE"))
+    c.drawRightString(W - margin - 28, banner_y + 18, fa(f"{grade_label}  |  {chapter_title}"))
 
-    # برچسب سمت چپ بنر
+    # برچسب سمت چپ
     c.setFont("Vazirmatn-Bold", 9.5)
-    c.setFillColor(COLOR_GOLD)
-    c.drawString(margin + 26, banner_y + 26, fa("طراحی هوشمند"))
+    c.setFillColor(COLOR_GOLD_LIGHT)
+    c.drawString(margin + 18, banner_y + 28, fa("✦ طراحی هوشمند ✦"))
 
     return banner_y - 14
 
 def draw_info_card(c, top_y, school_name="آموزشگاه"):
     W, H = A4
     margin = 40
-    card_h = 56
+    card_h = 58
     y_card = top_y - card_h
-    draw_rounded_box(c, margin, y_card, W - 2 * margin, card_h, r=8,
+    draw_rounded_box(c, margin + 2, y_card - 2, W - 2 * margin, card_h, r=10, fill_color=COLOR_SHADOW)
+    draw_rounded_box(c, margin, y_card, W - 2 * margin, card_h, r=10,
                      fill_color=COLOR_LIGHT_BG, stroke_color=COLOR_BORDER, line_width=0.8)
 
-    c.setFillColor(COLOR_TEXT)
+    c.setFillColor(COLOR_PRIMARY)
     c.setFont("Vazirmatn-Bold", 10)
-    c.drawRightString(W - margin - 14, y_card + 34, fa(f"نام آموزشگاه: {school_name}"))
+    c.drawRightString(W - margin - 14, y_card + 35, fa(f"نام آموزشگاه: {school_name}"))
+    c.setFillColor(COLOR_TEXT)
     c.setFont("Vazirmatn-Regular", 10)
-    c.drawString(margin + 14, y_card + 34, fa("نام و نام خانوادگی: .............................."))
+    c.drawString(margin + 14, y_card + 35, fa("نام و نام خانوادگی: .............................."))
 
     c.setFont("Vazirmatn-Regular", 9.5)
-    c.drawRightString(W - margin - 14, y_card + 12, fa("تاریخ آزمون: ....... / ....... / ۱۴۰"))
-    c.drawCentredString(W / 2, y_card + 12, fa("کلاس: ................"))
-    c.drawString(margin + 14, y_card + 12, fa("نمره: .................."))
+    c.drawRightString(W - margin - 14, y_card + 13, fa("تاریخ آزمون: ....... / ....... / ۱۴۰"))
+    c.drawCentredString(W / 2, y_card + 13, fa("کلاس: ................"))
+    c.drawString(margin + 14, y_card + 13, fa("نمره: .................."))
 
     return y_card - 18
 
 def draw_question_block(c, y, idx, q_text, options):
-    """رسم یک سوال با کادر شماره و گزینه‌های ۲ ستونه"""
     W, H = A4
     margin = 40
     right_x = W - margin
     left_x = margin
     inner_w = W - 2 * margin
 
-    # محاسبه ارتفاع مورد نیاز سوال
-    q_lines = wrap_persian(q_text, "Vazirmatn-Bold", 11, inner_w - 42, c)
-
-    # چک کردن گزینه‌ها در حالت ۲ ستونه
-    col_gap = 14
+    col_gap = 16
     col_w = (inner_w - col_gap) / 2
-    opt_lines_list = []
-    max_opt_lines = 0
-    for opt in options:
-        lines = wrap_persian(str(opt), "Vazirmatn-Regular", 10, col_w - 34, c)
-        opt_lines_list.append(lines)
-        max_opt_lines = max(max_opt_lines, len(lines))
+    text_max_w = col_w - 42  # فضای کافی برای دایره حرف گزینه در سمت راست
 
+    q_lines = wrap_persian(q_text, "Vazirmatn-Bold", 10.8, inner_w - 52, c)
+
+    opt_lines_list = []
+    for opt in options:
+        lines = wrap_persian(str(opt), "Vazirmatn-Regular", 10, text_max_w, c)
+        opt_lines_list.append(lines)
+
+    max_opt_lines = max(len(l) for l in opt_lines_list)
     two_col_mode = max_opt_lines <= 2
+
     if two_col_mode:
         row1_lines = max(len(opt_lines_list[0]), len(opt_lines_list[1]))
         row2_lines = max(len(opt_lines_list[2]), len(opt_lines_list[3]))
-        opt_area_h = (row1_lines + row2_lines) * 15 + 20
+        row1_h = row1_lines * 14 + 12
+        row2_h = row2_lines * 14 + 12
+        opt_area_h = row1_h + row2_h + 6
     else:
-        opt_area_h = sum(len(l) for l in opt_lines_list) * 15 + len(opt_lines_list) * 6
+        row_hs = [len(l) * 14 + 10 for l in opt_lines_list]
+        opt_area_h = sum(row_hs) + 12
 
-    q_block_h = len(q_lines) * 18 + 10
-    total_h = q_block_h + opt_area_h + 16
+    q_block_h = len(q_lines) * 17 + 14
+    total_h = q_block_h + opt_area_h + 14
 
-    # اگر جا کم بود، برو صفحه بعد
     if y - total_h < 65:
         c.showPage()
         y = H - 55
 
-    # کادر ملایم پشت سوال
-    draw_rounded_box(c, left_x, y - total_h, inner_w, total_h, r=8,
-                     fill_color=HexColor("#FFFFFF"), stroke_color=COLOR_BORDER, line_width=0.6)
+    # سایه کارت سوال
+    draw_rounded_box(c, left_x + 2, y - total_h - 2, inner_w, total_h, r=10, fill_color=COLOR_SHADOW)
+    # کارت اصلی سوال
+    draw_rounded_box(c, left_x, y - total_h, inner_w, total_h, r=10,
+                     fill_color=COLOR_WHITE, stroke_color=COLOR_BORDER, line_width=0.7)
 
-    # شماره سوال در دایره سرمه‌ای (سمت راست)
+    # دایره شماره سوال (سمت راست)
     circle_r = 11
     cx = right_x - 18
-    cy = y - 18
+    cy = y - 19
     c.setFillColor(COLOR_PRIMARY)
     c.circle(cx, cy, circle_r, stroke=0, fill=1)
     c.setFillColor(COLOR_WHITE)
@@ -463,65 +484,99 @@ def draw_question_block(c, y, idx, q_text, options):
     c.drawCentredString(cx, cy - 3.5, fa(str(idx)))
 
     # متن سوال
-    ty = y - 15
+    ty = y - 16
     c.setFillColor(COLOR_TEXT)
-    c.setFont("Vazirmatn-Bold", 11)
+    c.setFont("Vazirmatn-Bold", 10.8)
     for line in q_lines:
-        c.drawRightString(right_x - 36, ty, fa(line))
-        ty -= 18
+        c.drawRightString(right_x - 38, ty, fa(line))
+        ty -= 17
 
-    # گزینه‌ها
-    ty -= 6
+    # بخش گزینه‌ها
+    opt_top_y = y - q_block_h - 4
+    ty = opt_top_y
+
     if two_col_mode:
-        # چیدمان ۲×۲ : ردیف اول الف و ب (از راست به چپ)، ردیف دوم ج و د
-        for row_idx in range(2):
-            row_opts = [row_idx * 2, row_idx * 2 + 1]
-            row_max_lines = max(len(opt_lines_list[i]) for i in row_opts)
-            row_h = row_max_lines * 15 + 6
-            row_y = ty - row_h + 2
+        # ستون راست: bx_r ، ستون چپ: bx_l
+        bx_r = right_x - 6 - col_w
+        bx_l = left_x + 6
 
-            # ستون راست (گزینه اول ردیف) و ستون چپ (گزینه دوم ردیف)
-            x_cols = [right_x - 8 - col_w, left_x + 8]
-            for col_i, opt_i in enumerate(row_opts):
-                bx = x_cols[col_i]
-                draw_rounded_box(c, bx, row_y, col_w, row_h - 2, r=6,
-                                 fill_color=COLOR_BLUE_BG, stroke_color=HexColor("#DBEAFE"), line_width=0.6)
-                # حرف گزینه در کادر کوچک طلایی/آبی
-                letter = OPTION_LETTERS[opt_i]
-                c.setFillColor(COLOR_ACCENT)
-                c.setFont("Vazirmatn-Bold", 9.5)
-                c.drawRightString(bx + col_w - 8, row_y + row_h - 15, fa(f"{letter})"))
-
-                # متن گزینه
-                c.setFillColor(COLOR_TEXT)
-                c.setFont("Vazirmatn-Regular", 10)
-                ly = row_y + row_h - 15
-                for line in opt_lines_list[opt_i]:
-                    c.drawRightString(bx + col_w - 26, ly, fa(line))
-                    ly -= 15
-            ty -= row_h + 4
-    else:
-        for opt_i, lines in enumerate(opt_lines_list):
-            box_h = len(lines) * 15 + 6
-            bx = left_x + 8
-            draw_rounded_box(c, bx, ty - box_h, inner_w - 16, box_h - 2, r=6,
-                             fill_color=COLOR_BLUE_BG, stroke_color=HexColor("#DBEAFE"), line_width=0.6)
-            letter = OPTION_LETTERS[opt_i]
+        # ردیف اول (الف و ب)
+        row_opts = [0, 1]
+        row_h = max(len(opt_lines_list[0]), len(opt_lines_list[1])) * 14 + 12
+        row_y = ty - row_h
+        for col_i, opt_i in enumerate(row_opts):
+            bx = bx_r if col_i == 0 else bx_l
+            draw_rounded_box(c, bx, row_y, col_w, row_h - 2, r=7,
+                             fill_color=COLOR_BLUE_BG, stroke_color=COLOR_BLUE_BORDER, line_width=0.7)
+            # دایره حرف گزینه در سمت راست کادر
+            badge_cx = bx + col_w - 17
+            badge_cy = row_y + (row_h - 2) / 2
             c.setFillColor(COLOR_ACCENT)
+            c.circle(badge_cx, badge_cy, 9, stroke=0, fill=1)
+            c.setFillColor(COLOR_WHITE)
             c.setFont("Vazirmatn-Bold", 9.5)
-            c.drawRightString(right_x - 16, ty - 13, fa(f"{letter})"))
+            c.drawCentredString(badge_cx, badge_cy - 3.2, fa(OPTION_LETTERS[opt_i]))
+
+            # متن گزینه با فاصله کافی از دایره
             c.setFillColor(COLOR_TEXT)
             c.setFont("Vazirmatn-Regular", 10)
-            ly = ty - 13
+            lines = opt_lines_list[opt_i]
+            ly = row_y + (row_h - 2) / 2 + (len(lines) - 1) * 7 - 3
             for line in lines:
-                c.drawRightString(right_x - 36, ly, fa(line))
-                ly -= 15
+                c.drawRightString(bx + col_w - 32, ly, fa(line))
+                ly -= 14
+
+        # ردیف دوم (ج و د)
+        ty -= row_h + 6
+        row_opts2 = [2, 3]
+        row_h2 = max(len(opt_lines_list[2]), len(opt_lines_list[3])) * 14 + 12
+        row_y2 = ty - row_h2
+        for col_i, opt_i in enumerate(row_opts2):
+            bx = bx_r if col_i == 0 else bx_l
+            draw_rounded_box(c, bx, row_y2, col_w, row_h2 - 2, r=7,
+                             fill_color=COLOR_BLUE_BG, stroke_color=COLOR_BLUE_BORDER, line_width=0.7)
+            badge_cx = bx + col_w - 17
+            badge_cy = row_y2 + (row_h2 - 2) / 2
+            c.setFillColor(COLOR_ACCENT)
+            c.circle(badge_cx, badge_cy, 9, stroke=0, fill=1)
+            c.setFillColor(COLOR_WHITE)
+            c.setFont("Vazirmatn-Bold", 9.5)
+            c.drawCentredString(badge_cx, badge_cy - 3.2, fa(OPTION_LETTERS[opt_i]))
+
+            c.setFillColor(COLOR_TEXT)
+            c.setFont("Vazirmatn-Regular", 10)
+            lines = opt_lines_list[opt_i]
+            ly = row_y2 + (row_h2 - 2) / 2 + (len(lines) - 1) * 7 - 3
+            for line in lines:
+                c.drawRightString(bx + col_w - 32, ly, fa(line))
+                ly -= 14
+    else:
+        for opt_i, lines in enumerate(opt_lines_list):
+            box_h = len(lines) * 14 + 12
+            bx = left_x + 6
+            bw = inner_w - 12
+            box_y = ty - box_h
+            draw_rounded_box(c, bx, box_y, bw, box_h - 2, r=7,
+                             fill_color=COLOR_BLUE_BG, stroke_color=COLOR_BLUE_BORDER, line_width=0.7)
+            badge_cx = bx + bw - 17
+            badge_cy = box_y + (box_h - 2) / 2
+            c.setFillColor(COLOR_ACCENT)
+            c.circle(badge_cx, badge_cy, 9, stroke=0, fill=1)
+            c.setFillColor(COLOR_WHITE)
+            c.setFont("Vazirmatn-Bold", 9.5)
+            c.drawCentredString(badge_cx, badge_cy - 3.2, fa(OPTION_LETTERS[opt_i]))
+
+            c.setFillColor(COLOR_TEXT)
+            c.setFont("Vazirmatn-Regular", 10)
+            ly = box_y + (box_h - 2) / 2 + (len(lines) - 1) * 7 - 3
+            for line in lines:
+                c.drawRightString(bx + bw - 32, ly, fa(line))
+                ly -= 14
             ty -= box_h + 4
 
-    return y - total_h - 14
+    return y - total_h - 12
 
 def draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title, school_name="آموزشگاه"):
-    """صفحه پاسخنامه کلیدی و تشریحی"""
     W, H = A4
     margin = 40
     left_x = margin
@@ -532,100 +587,110 @@ def draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title
     y = draw_page_header(c, f"{subject_label} - پاسخنامه", grade_label, chapter_title)
     y = draw_info_card(c, y, school_name)
 
-    # عنوان بخش اول: جدول کلید پاسخ
+    # بخش اول: جدول کلید پاسخ‌ها
     c.setFillColor(COLOR_PRIMARY)
-    c.setFont("Vazirmatn-Bold", 12)
-    c.drawRightString(right_x, y - 12, fa("جدول کلید پاسخ‌ها"))
-    y -= 24
+    c.setFont("Vazirmatn-Bold", 12.5)
+    c.drawRightString(right_x, y - 10, fa("جدول کلید پاسخ‌ها"))
+    # خط تزئینی زیر عنوان
+    c.setStrokeColor(COLOR_GOLD)
+    c.setLineWidth(1.5)
+    c.line(right_x - 120, y - 15, right_x, y - 15)
+    y -= 28
 
     cols = 5
-    cell_gap = 6
+    cell_gap = 8
     cell_w = (inner_w - (cols - 1) * cell_gap) / cols
-    cell_h = 26
+    cell_h = 28
 
     for i, q in enumerate(questions):
         col = i % cols
         row = i // cols
-        # چیدمان از راست به چپ
         x = right_x - (col + 1) * cell_w - col * cell_gap
         cy = y - row * (cell_h + cell_gap) - cell_h
-        draw_rounded_box(c, x, cy, cell_w, cell_h, r=5,
-                         fill_color=COLOR_GREEN_BG, stroke_color=HexColor("#A7F3D0"), line_width=0.8)
+        draw_rounded_box(c, x, cy, cell_w, cell_h, r=6,
+                         fill_color=COLOR_GREEN_BG, stroke_color=COLOR_GREEN_BORDER, line_width=0.8)
         ans_letter = OPTION_LETTERS[q["answer"]]
         c.setFillColor(COLOR_MUTED)
         c.setFont("Vazirmatn-Regular", 8.5)
-        c.drawRightString(x + cell_w - 6, cy + 8, fa(f"سوال {i+1}"))
+        c.drawRightString(x + cell_w - 6, cy + 9, fa(f"سوال {i+1}"))
         c.setFillColor(COLOR_GREEN)
-        c.setFont("Vazirmatn-Bold", 11)
-        c.drawCentredString(x + cell_w / 2, cy + 7, fa(ans_letter))
+        c.setFont("Vazirmatn-Bold", 11.5)
+        c.drawCentredString(x + cell_w / 2, cy + 8, fa(ans_letter))
 
     rows_used = (len(questions) + cols - 1) // cols
-    y -= rows_used * (cell_h + cell_gap) + 20
+    y -= rows_used * (cell_h + cell_gap) + 24
 
-    # عنوان بخش دوم: پاسخنامه تشریحی
-    if y < 110:
+    # بخش دوم: پاسخنامه تشریحی
+    if y < 130:
         c.showPage()
         y = draw_page_header(c, f"{subject_label} - پاسخ تشریحی", grade_label, chapter_title) - 10
 
     c.setFillColor(COLOR_PRIMARY)
-    c.setFont("Vazirmatn-Bold", 12)
-    c.drawRightString(right_x, y - 12, fa("پاسخنامه تشریحی"))
-    y -= 28
+    c.setFont("Vazirmatn-Bold", 12.5)
+    c.drawRightString(right_x, y - 10, fa("پاسخنامه تشریحی"))
+    c.setStrokeColor(COLOR_GOLD)
+    c.setLineWidth(1.5)
+    c.line(right_x - 120, y - 15, right_x, y - 15)
+    y -= 30
 
     for i, q in enumerate(questions, 1):
-        q_lines = wrap_persian(q["q"], "Vazirmatn-Bold", 10.5, inner_w - 30, c)
+        q_lines = wrap_persian(q["q"], "Vazirmatn-Bold", 10.2, inner_w - 54, c)
         ans_text = q["options"][q["answer"]]
         ans_line = f"گزینه صحیح: {OPTION_LETTERS[q['answer']]}) {ans_text}"
-        ans_lines = wrap_persian(ans_line, "Vazirmatn-Bold", 10, inner_w - 30, c)
+        ans_lines = wrap_persian(ans_line, "Vazirmatn-Bold", 9.8, inner_w - 54, c)
         explain = q.get("explain", "")
-        exp_lines = wrap_persian(explain, "Vazirmatn-Regular", 9.5, inner_w - 30, c) if explain else []
+        exp_lines = wrap_persian(explain, "Vazirmatn-Regular", 9.2, inner_w - 54, c) if explain else []
 
-        card_h = len(q_lines) * 16 + len(ans_lines) * 16 + len(exp_lines) * 14 + 34
-        if y - card_h < 65:
+        card_h = max(len(q_lines) * 16 + 14, 34) + len(ans_lines) * 15 + 10 + (len(exp_lines) * 14 + 8 if exp_lines else 0) + 16
+        if y - card_h < 70:
             c.showPage()
             y = draw_page_header(c, f"{subject_label} - پاسخ تشریحی", grade_label, chapter_title) - 10
 
-        draw_rounded_box(c, left_x, y - card_h, inner_w, card_h, r=8,
+        # سایه و کارت
+        draw_rounded_box(c, left_x + 2, y - card_h - 2, inner_w, card_h, r=10, fill_color=COLOR_SHADOW)
+        draw_rounded_box(c, left_x, y - card_h, inner_w, card_h, r=10,
                          fill_color=COLOR_LIGHT_BG, stroke_color=COLOR_BORDER, line_width=0.7)
 
-        # شماره سوال کوچک
+        # دایره شماره سوال
+        circle_r = 9.5
+        cx = right_x - 16
+        cy = y - 17
         c.setFillColor(COLOR_PRIMARY)
-        c.setFont("Vazirmatn-Bold", 10)
-        c.drawRightString(right_x - 12, y - 18, fa(f"سوال {i}:"))
+        c.circle(cx, cy, circle_r, stroke=0, fill=1)
+        c.setFillColor(COLOR_WHITE)
+        c.setFont("Vazirmatn-Bold", 9.5)
+        c.drawCentredString(cx, cy - 3.2, fa(str(i)))
 
-        ty = y - 18
+        # متن سوال در پاسخنامه
+        ty = y - 14
+        c.setFillColor(COLOR_TEXT)
+        c.setFont("Vazirmatn-Bold", 10.2)
         for line in q_lines:
-            c.setFillColor(COLOR_TEXT)
-            c.setFont("Vazirmatn-Bold", 10.5)
-            c.drawRightString(right_x - 12, ty, fa(line))
+            c.drawRightString(right_x - 34, ty, fa(line))
             ty -= 16
 
-        # خط جداکننده کوچک
-        c.setStrokeColor(COLOR_BORDER)
-        c.setLineWidth(0.5)
-        c.line(left_x + 12, ty + 4, right_x - 12, ty + 4)
-        ty -= 8
-
-        # پاسخ صحیح در نوار سبز
-        ans_box_h = len(ans_lines) * 16 + 6
-        draw_rounded_box(c, left_x + 10, ty - ans_box_h + 2, inner_w - 20, ans_box_h, r=5,
-                         fill_color=COLOR_GREEN_BG, stroke_color=HexColor("#A7F3D0"), line_width=0.6)
+        # کادر سبز گزینه صحیح
+        ty -= 4
+        ans_box_h = len(ans_lines) * 15 + 6
+        draw_rounded_box(c, left_x + 10, ty - ans_box_h, inner_w - 20, ans_box_h, r=6,
+                         fill_color=COLOR_GREEN_BG, stroke_color=COLOR_GREEN_BORDER, line_width=0.7)
         c.setFillColor(COLOR_GREEN)
-        c.setFont("Vazirmatn-Bold", 10)
-        ly = ty - 10
+        c.setFont("Vazirmatn-Bold", 9.8)
+        ly = ty - 11
         for line in ans_lines:
             c.drawRightString(right_x - 18, ly, fa(line))
-            ly -= 16
+            ly -= 15
         ty -= ans_box_h + 6
 
+        # توضیح
         if exp_lines:
             c.setFillColor(COLOR_MUTED)
-            c.setFont("Vazirmatn-Regular", 9.5)
-            ly = ty
-            for line in exp_lines:
-                c.drawRightString(right_x - 18, ly, fa(f"توضیح: {line}" if line == exp_lines[0] else line))
+            c.setFont("Vazirmatn-Regular", 9.2)
+            ly = ty - 2
+            for idx_l, line in enumerate(exp_lines):
+                prefix = "توضیح: " if idx_l == 0 else "       "
+                c.drawRightString(right_x - 18, ly, fa(prefix + line))
                 ly -= 14
-            ty = ly
 
         y -= card_h + 12
 
@@ -635,20 +700,18 @@ def create_quiz_pdf(out_path, grade_label, subject_label, chapter_title, questio
     c = DesignedCanvas(out_path, pagesize=A4, footer_subject=footer_txt)
 
     W, H = A4
-    y = H - 40
+    y = H - 28
     y = draw_page_header(c, subject_label, grade_label, chapter_title)
     y = draw_info_card(c, y, school_name)
 
-    # راهنمای کوتاه
     c.setFillColor(COLOR_MUTED)
     c.setFont("Vazirmatn-Regular", 9)
-    c.drawRightString(W - 40, y - 6, fa("توجه: گزینه صحیح هر سوال را با دقت انتخاب کنید. پاسخنامه در انتهای دفترچه آمده است."))
-    y -= 24
+    c.drawRightString(W - 40, y - 4, fa("توجه: گزینه صحیح هر سوال را با دقت انتخاب کنید. پاسخنامه در انتهای دفترچه آمده است."))
+    y -= 22
 
     for i, q in enumerate(questions, 1):
         y = draw_question_block(c, y, i, q["q"], q["options"])
 
-    # ساخت صفحه پاسخنامه
     draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title, school_name)
 
     c.save()
@@ -800,7 +863,7 @@ async def on_count(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 f"📚 {SUBJECTS[subj_key]['label']} - {GRADE_NAMES[grade]}\n"
                 f"📖 {ch['title']}\n"
                 f"❓ تعداد سوال: {len(qs)}\n"
-                f"🎨 دارای پاسخنامه کلیدی و تشریحی"
+                f"🎨 دارای جدول کلید پاسخ و پاسخنامه تشریحی"
             )
         )
 

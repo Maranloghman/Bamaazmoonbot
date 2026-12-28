@@ -47,7 +47,12 @@ for _m in ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-2.5-flash"]:
     if _m not in MODEL_CANDIDATES:
         MODEL_CANDIDATES.append(_m)
 
-GROQ_MODELS = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+GROQ_MODELS = [
+    "openai/gpt-oss-120b",
+    "qwen/qwen3.6-27b",
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+]
 
 os.makedirs("cache", exist_ok=True)
 

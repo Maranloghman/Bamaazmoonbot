@@ -1,6 +1,7 @@
 import os
 import re
 import json
+import gzip
 import html
 import time
 import asyncio
@@ -23,7 +24,7 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
 
 genai.configure(api_key=GEMINI_KEY)
-MODEL_NAME = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+MODEL_NAME = os.environ.get("GEMINI_MODEL") or "gemini-3.8-flash"
 model = genai.GenerativeModel(MODEL_NAME)
 
 BASE = "http://www.chap.sch.ir"
@@ -56,6 +57,8 @@ SUBJECTS = {
 }
 
 CATALOG = None
+BOOKS_INDEX = None
+CHAPTERS_PRECOMPUTED = None
 BOOK_ID_CACHE = {}
 BOOK_TITLE_CACHE = {}
 PDF_CACHE = {}
@@ -65,11 +68,9 @@ FONTS_REGISTERED = False
 FONT_REG = "cache/Vazirmatn-Regular.ttf"
 FONT_BOLD = "cache/Vazirmatn-Bold.ttf"
 
-# پالت رنگی طراحی حرفه‌ای
-COLOR_PRIMARY = HexColor("#1E3A8A")      # سرمه‌ای لوکس
-COLOR_PRIMARY_DARK = HexColor("#172554")
-COLOR_ACCENT = HexColor("#2563EB")       # آبی روشن
-COLOR_GOLD = HexColor("#D97706")         # طلایی
+COLOR_PRIMARY = HexColor("#1E3A8A")
+COLOR_ACCENT = HexColor("#2563EB")
+COLOR_GOLD = HexColor("#D97706")
 COLOR_GOLD_LIGHT = HexColor("#FEF3C7")
 COLOR_LIGHT_BG = HexColor("#F8FAFC")
 COLOR_BLUE_BG = HexColor("#EFF6FF")
@@ -125,7 +126,37 @@ def fa(text):
     except Exception:
         return s
 
-# ---------------- بخش دریافت کتاب و هوش مصنوعی ----------------
+# ---------------- بارگذاری کش سریع ----------------
+
+def load_books_index():
+    global BOOKS_INDEX
+    if BOOKS_INDEX is not None:
+        return BOOKS_INDEX
+    path = "data/books.json"
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                BOOKS_INDEX = json.load(f)
+                return BOOKS_INDEX
+        except Exception as e:
+            print("خطا در خواندن books.json:", e)
+    BOOKS_INDEX = {}
+    return BOOKS_INDEX
+
+def load_precomputed_chapters():
+    global CHAPTERS_PRECOMPUTED
+    if CHAPTERS_PRECOMPUTED is not None:
+        return CHAPTERS_PRECOMPUTED
+    path = "data/chapters.json.gz"
+    if os.path.exists(path):
+        try:
+            with gzip.open(path, "rt", encoding="utf-8") as f:
+                CHAPTERS_PRECOMPUTED = json.load(f)
+                return CHAPTERS_PRECOMPUTED
+        except Exception as e:
+            print("خطا در خواندن chapters.json.gz:", e)
+    CHAPTERS_PRECOMPUTED = {}
+    return CHAPTERS_PRECOMPUTED
 
 def get_primary_catalog():
     global CATALOG
@@ -168,6 +199,16 @@ def find_book_id(grade, subject_key):
     if cache_key in BOOK_ID_CACHE:
         return BOOK_ID_CACHE[cache_key]
 
+    # ۱) از books.json آماده
+    index = load_books_index()
+    key = f"{grade}:{subject_key}"
+    if key in index:
+        bid = index[key]["id"]
+        BOOK_ID_CACHE[cache_key] = bid
+        BOOK_TITLE_CACHE[bid] = index[key].get("title") or f"{SUBJECTS[subject_key]['label']} {GRADE_NAMES[grade]}"
+        return bid
+
+    # ۲) اسکرپ پشتیبان
     books = get_primary_catalog()
     grade_kws = GRADE_KEYWORDS.get(grade, [])
     subj_kws = SUBJECTS[subject_key]["keywords"]
@@ -209,10 +250,13 @@ def get_pdf_url(book_id):
 def download_pdf(book_id):
     if book_id in PDF_CACHE and os.path.exists(PDF_CACHE[book_id]):
         return PDF_CACHE[book_id]
+    path = f"cache/{book_id}.pdf"
+    if os.path.exists(path) and os.path.getsize(path) > 100000:
+        PDF_CACHE[book_id] = path
+        return path
     pdf_url = get_pdf_url(book_id)
     if not pdf_url:
         raise Exception("لینک PDF برای این کتاب پیدا نشد")
-    path = f"cache/{book_id}.pdf"
     r = requests.get(
         pdf_url,
         headers={**HEADERS, "Referer": f"{BASE}/books/{book_id}"},
@@ -224,7 +268,7 @@ def download_pdf(book_id):
     PDF_CACHE[book_id] = path
     return path
 
-def extract_chapters(pdf_path):
+def extract_chapters_from_pdf(pdf_path):
     if pdf_path in CHAPTER_CACHE:
         return CHAPTER_CACHE[pdf_path]
 
@@ -257,6 +301,37 @@ def extract_chapters(pdf_path):
 
     CHAPTER_CACHE[pdf_path] = chapters[:25]
     return CHAPTER_CACHE[pdf_path]
+
+def get_chapters_for_book(book_id):
+    """اول از کش آماده chapters.json.gz، بعد از cache/{id}.json، در نهایت دانلود PDF"""
+    # ۱) کش آماده در گیت‌هاب
+    pre = load_precomputed_chapters()
+    if str(book_id) in pre:
+        return pre[str(book_id)]
+    if book_id in pre:
+        return pre[book_id]
+
+    # ۲) کش محلی JSON
+    local_json = f"cache/{book_id}.json"
+    if os.path.exists(local_json):
+        try:
+            with open(local_json, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                CHAPTER_CACHE[book_id] = data
+                return data
+        except Exception:
+            pass
+
+    # ۳) دانلود PDF و استخراج
+    pdf_path = download_pdf(book_id)
+    chapters = extract_chapters_from_pdf(pdf_path)
+    try:
+        with open(local_json, "w", encoding="utf-8") as f:
+            json.dump(chapters, f, ensure_ascii=False)
+    except Exception:
+        pass
+    CHAPTER_CACHE[book_id] = chapters
+    return chapters
 
 def generate_questions(grade, book_title, chapter_title, chapter_text, n):
     snippet = chapter_text[:12000]
@@ -301,7 +376,6 @@ def generate_questions(grade, book_title, chapter_title, chapter_text, n):
             and isinstance(q.get("answer"), int)
             and 0 <= q["answer"] < 4
         ):
-            # پاکسازی حروف اضافه از ابتدای گزینه‌ها در صورت وجود
             cleaned = [re.sub(r"^\s*(?:[الفبجد۱-۴1-4]\s*[\)\-\.])\s*", "", o.strip()) for o in opts]
             q["options"] = cleaned
             if not q.get("explain"):
@@ -309,10 +383,9 @@ def generate_questions(grade, book_title, chapter_title, chapter_text, n):
             valid.append(q)
     return valid[:n]
 
-# ---------------- ابزارهای طراحی حرفه‌ای PDF ----------------
+# ---------------- ابزارهای طراحی PDF ----------------
 
 class DesignedCanvas(canvas.Canvas):
-    """کانواس سفارشی برای افزودن پاصفحه و شماره صفحه به تمام صفحات (شامل صفحه آخر)"""
     def __init__(self, *args, footer_subject="", **kwargs):
         canvas.Canvas.__init__(self, *args, **kwargs)
         self._saved_page_states = []
@@ -323,7 +396,6 @@ class DesignedCanvas(canvas.Canvas):
         self._startPage()
 
     def save(self):
-        # ثبت آخرین صفحه قبل از بستن فایل
         self._saved_page_states.append(dict(self.__dict__))
         num_pages = len(self._saved_page_states)
         for state in self._saved_page_states:
@@ -335,7 +407,6 @@ class DesignedCanvas(canvas.Canvas):
     def _draw_footer(self, page_count):
         W, H = A4
         margin = 40
-        # خطوط تزئینی پاصفحه
         self.setStrokeColor(COLOR_BORDER)
         self.setLineWidth(0.7)
         self.line(margin, 44, W - margin, 44)
@@ -381,15 +452,11 @@ def wrap_persian(text, font_name, font_size, max_width, c):
 def draw_page_header(c, subject_label, grade_label, chapter_title):
     W, H = A4
     margin = 40
-    # سایه بنر
     banner_h = 68
     banner_y = H - 32 - banner_h
     draw_rounded_box(c, margin + 2, banner_y - 3, W - 2 * margin, banner_h, r=14, fill_color=COLOR_SHADOW)
-    # بنر اصلی
     draw_rounded_box(c, margin, banner_y, W - 2 * margin, banner_h, r=14, fill_color=COLOR_PRIMARY)
-    # نوار طلایی تزئینی سمت راست بنر
     draw_rounded_box(c, W - margin - 16, banner_y, 16, banner_h, r=10, fill_color=COLOR_GOLD)
-    # نوار طلایی کوچک سمت چپ
     draw_rounded_box(c, margin, banner_y, 8, banner_h, r=6, fill_color=COLOR_GOLD)
 
     c.setFillColor(COLOR_WHITE)
@@ -399,7 +466,6 @@ def draw_page_header(c, subject_label, grade_label, chapter_title):
     c.setFillColor(HexColor("#DBEAFE"))
     c.drawRightString(W - margin - 28, banner_y + 18, fa(f"{grade_label}  |  {chapter_title}"))
 
-    # برچسب سمت چپ
     c.setFont("Vazirmatn-Bold", 9.5)
     c.setFillColor(COLOR_GOLD_LIGHT)
     c.drawString(margin + 18, banner_y + 28, fa("✦ طراحی هوشمند ✦"))
@@ -438,7 +504,7 @@ def draw_question_block(c, y, idx, q_text, options):
 
     col_gap = 16
     col_w = (inner_w - col_gap) / 2
-    text_max_w = col_w - 42  # فضای کافی برای دایره حرف گزینه در سمت راست
+    text_max_w = col_w - 42
 
     q_lines = wrap_persian(q_text, "Vazirmatn-Bold", 10.8, inner_w - 52, c)
 
@@ -467,13 +533,10 @@ def draw_question_block(c, y, idx, q_text, options):
         c.showPage()
         y = H - 55
 
-    # سایه کارت سوال
     draw_rounded_box(c, left_x + 2, y - total_h - 2, inner_w, total_h, r=10, fill_color=COLOR_SHADOW)
-    # کارت اصلی سوال
     draw_rounded_box(c, left_x, y - total_h, inner_w, total_h, r=10,
                      fill_color=COLOR_WHITE, stroke_color=COLOR_BORDER, line_width=0.7)
 
-    # دایره شماره سوال (سمت راست)
     circle_r = 11
     cx = right_x - 18
     cy = y - 19
@@ -483,7 +546,6 @@ def draw_question_block(c, y, idx, q_text, options):
     c.setFont("Vazirmatn-Bold", 10.5)
     c.drawCentredString(cx, cy - 3.5, fa(str(idx)))
 
-    # متن سوال
     ty = y - 16
     c.setFillColor(COLOR_TEXT)
     c.setFont("Vazirmatn-Bold", 10.8)
@@ -491,16 +553,13 @@ def draw_question_block(c, y, idx, q_text, options):
         c.drawRightString(right_x - 38, ty, fa(line))
         ty -= 17
 
-    # بخش گزینه‌ها
     opt_top_y = y - q_block_h - 4
     ty = opt_top_y
 
     if two_col_mode:
-        # ستون راست: bx_r ، ستون چپ: bx_l
         bx_r = right_x - 6 - col_w
         bx_l = left_x + 6
 
-        # ردیف اول (الف و ب)
         row_opts = [0, 1]
         row_h = max(len(opt_lines_list[0]), len(opt_lines_list[1])) * 14 + 12
         row_y = ty - row_h
@@ -508,7 +567,6 @@ def draw_question_block(c, y, idx, q_text, options):
             bx = bx_r if col_i == 0 else bx_l
             draw_rounded_box(c, bx, row_y, col_w, row_h - 2, r=7,
                              fill_color=COLOR_BLUE_BG, stroke_color=COLOR_BLUE_BORDER, line_width=0.7)
-            # دایره حرف گزینه در سمت راست کادر
             badge_cx = bx + col_w - 17
             badge_cy = row_y + (row_h - 2) / 2
             c.setFillColor(COLOR_ACCENT)
@@ -517,7 +575,6 @@ def draw_question_block(c, y, idx, q_text, options):
             c.setFont("Vazirmatn-Bold", 9.5)
             c.drawCentredString(badge_cx, badge_cy - 3.2, fa(OPTION_LETTERS[opt_i]))
 
-            # متن گزینه با فاصله کافی از دایره
             c.setFillColor(COLOR_TEXT)
             c.setFont("Vazirmatn-Regular", 10)
             lines = opt_lines_list[opt_i]
@@ -526,7 +583,6 @@ def draw_question_block(c, y, idx, q_text, options):
                 c.drawRightString(bx + col_w - 32, ly, fa(line))
                 ly -= 14
 
-        # ردیف دوم (ج و د)
         ty -= row_h + 6
         row_opts2 = [2, 3]
         row_h2 = max(len(opt_lines_list[2]), len(opt_lines_list[3])) * 14 + 12
@@ -587,11 +643,9 @@ def draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title
     y = draw_page_header(c, f"{subject_label} - پاسخنامه", grade_label, chapter_title)
     y = draw_info_card(c, y, school_name)
 
-    # بخش اول: جدول کلید پاسخ‌ها
     c.setFillColor(COLOR_PRIMARY)
     c.setFont("Vazirmatn-Bold", 12.5)
     c.drawRightString(right_x, y - 10, fa("جدول کلید پاسخ‌ها"))
-    # خط تزئینی زیر عنوان
     c.setStrokeColor(COLOR_GOLD)
     c.setLineWidth(1.5)
     c.line(right_x - 120, y - 15, right_x, y - 15)
@@ -620,7 +674,6 @@ def draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title
     rows_used = (len(questions) + cols - 1) // cols
     y -= rows_used * (cell_h + cell_gap) + 24
 
-    # بخش دوم: پاسخنامه تشریحی
     if y < 130:
         c.showPage()
         y = draw_page_header(c, f"{subject_label} - پاسخ تشریحی", grade_label, chapter_title) - 10
@@ -646,12 +699,10 @@ def draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title
             c.showPage()
             y = draw_page_header(c, f"{subject_label} - پاسخ تشریحی", grade_label, chapter_title) - 10
 
-        # سایه و کارت
         draw_rounded_box(c, left_x + 2, y - card_h - 2, inner_w, card_h, r=10, fill_color=COLOR_SHADOW)
         draw_rounded_box(c, left_x, y - card_h, inner_w, card_h, r=10,
                          fill_color=COLOR_LIGHT_BG, stroke_color=COLOR_BORDER, line_width=0.7)
 
-        # دایره شماره سوال
         circle_r = 9.5
         cx = right_x - 16
         cy = y - 17
@@ -661,7 +712,6 @@ def draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title
         c.setFont("Vazirmatn-Bold", 9.5)
         c.drawCentredString(cx, cy - 3.2, fa(str(i)))
 
-        # متن سوال در پاسخنامه
         ty = y - 14
         c.setFillColor(COLOR_TEXT)
         c.setFont("Vazirmatn-Bold", 10.2)
@@ -669,7 +719,6 @@ def draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title
             c.drawRightString(right_x - 34, ty, fa(line))
             ty -= 16
 
-        # کادر سبز گزینه صحیح
         ty -= 4
         ans_box_h = len(ans_lines) * 15 + 6
         draw_rounded_box(c, left_x + 10, ty - ans_box_h, inner_w - 20, ans_box_h, r=6,
@@ -682,7 +731,6 @@ def draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title
             ly -= 15
         ty -= ans_box_h + 6
 
-        # توضیح
         if exp_lines:
             c.setFillColor(COLOR_MUTED)
             c.setFont("Vazirmatn-Regular", 9.2)
@@ -768,8 +816,7 @@ async def on_subject(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         if not book_id:
             await q.edit_message_text(f"کتاب {subj_label} برای {GRADE_NAMES[grade]} پیدا نشد.")
             return
-        path = await asyncio.to_thread(download_pdf, book_id)
-        chapters = await asyncio.to_thread(extract_chapters, path)
+        chapters = await asyncio.to_thread(get_chapters_for_book, book_id)
     except Exception as e:
         await q.edit_message_text(f"خطا در دریافت کتاب: {e}")
         return
@@ -816,8 +863,7 @@ async def on_count(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
     try:
         book_id = await asyncio.to_thread(find_book_id, grade, subj_key)
-        path = await asyncio.to_thread(download_pdf, book_id)
-        chapters = await asyncio.to_thread(extract_chapters, path)
+        chapters = await asyncio.to_thread(get_chapters_for_book, book_id)
         ch = chapters[idx]
         book_title = BOOK_TITLE_CACHE.get(book_id, SUBJECTS[subj_key]["label"])
         qs = await asyncio.to_thread(

@@ -107,8 +107,6 @@ def to_fa_digits(text):
 def to_ascii_digits(text):
     return str(text).translate(EN_DIGITS)
 
-# ---------------- تشخیص عبارت‌های ریاضی ----------------
-
 _TERM = r"(?:[0-9]+\s+[0-9]+/[0-9]+|[0-9]+/[0-9]+|[0-9]+(?:\.[0-9]+)?)"
 _OP = r"[+\-×÷=<>≤≥≠±*/^−]"
 _EXPR = f"{_TERM}(?:\\s*{_OP}\\s*{_TERM})+"
@@ -165,13 +163,10 @@ def split_tokens(text):
             tokens.append(("word", w))
     return tokens
 
-# ---------------- موتور رسم برداری ریاضی با فونت وزیرمتن ----------------
-
 MATH_FONT_REG = "Vazirmatn-Regular"
 MATH_FONT_BOLD = "Vazirmatn-Bold"
 
 def parse_math_items(expr: str):
-    """عبارت را به آیتم‌های ریاضی می‌شکند: mixed, frac, sqrt, num, op"""
     s = normalize_math_text(expr)
     items = []
     pos = 0
@@ -201,7 +196,6 @@ def parse_math_items(expr: str):
     return items
 
 def measure_math(expr: str, fs: float, font_name: str, c) -> tuple:
-    """عرض و ارتفاع کل عبارت ریاضی با فونت فارسی"""
     items = parse_math_items(expr)
     w_total = 0.0
     h_total = fs * 1.25
@@ -241,7 +235,6 @@ def measure_math(expr: str, fs: float, font_name: str, c) -> tuple:
     return w_total, h_total
 
 def draw_math_expr(c, x_left: float, y_center: float, expr: str, fs: float, font_name: str, color):
-    """رسم برداری عبارت ریاضی به شکل کتاب درسی، با مرکز عمودی y_center و شروع از x_left"""
     items = parse_math_items(expr)
     space = fs * 0.25
     sub_fs = fs * 0.72
@@ -256,12 +249,10 @@ def draw_math_expr(c, x_left: float, y_center: float, expr: str, fs: float, font
         kind = it[0]
         if kind == "mixed":
             _, whole, num, den = it
-            # عدد صحیح
             c.setFont(font_name, fs)
             w_whole = c.stringWidth(fa_num(whole), font_name, fs)
             c.drawString(x, y_center - fs * 0.32, fa_num(whole))
             x += w_whole + fs * 0.10
-            # کسر
             w_num = c.stringWidth(fa_num(num), font_name, sub_fs)
             w_den = c.stringWidth(fa_num(den), font_name, sub_fs)
             w_frac = max(w_num, w_den) + fs * 0.16
@@ -292,7 +283,6 @@ def draw_math_expr(c, x_left: float, y_center: float, expr: str, fs: float, font
             x += w_root
             w_n = c.stringWidth(fa_num(num), font_name, fs)
             c.drawString(x, y_center - fs * 0.32, fa_num(num))
-            # خط بالای رادیکال
             c.setLineWidth(max(0.7, fs * 0.06))
             c.line(x, y_center + fs * 0.48, x + w_n + fs * 0.06, y_center + fs * 0.48)
             x += w_n + fs * 0.06
@@ -383,8 +373,6 @@ def wrap_persian(text, font_name, font_size, max_width, c):
         lines.append(cur)
     return lines
 
-# ---------------- فونت و کش ----------------
-
 def ensure_fonts():
     files = {
         FONT_REG: "https://raw.githubusercontent.com/rastikerdar/vazirmatn/master/fonts/ttf/Vazirmatn-Regular.ttf",
@@ -467,8 +455,6 @@ def get_book_data(book_id):
         "pages": data.get("pages", []),
     }
 
-# ---------------- خواندن مقاوم JSON ----------------
-
 def clean_json_text(raw: str) -> str:
     s = (raw or "").strip()
     s = re.sub(r"^```(?:json)?\s*", "", s, flags=re.MULTILINE | re.IGNORECASE)
@@ -507,8 +493,6 @@ def parse_json_safe(raw: str):
     except Exception:
         pass
     raise ValueError("خروجی هوش مصنوعی JSON معتبر نبود")
-
-# ---------------- هوش مصنوعی ----------------
 
 def call_groq(prompt: str, json_mode: bool = False) -> str:
     if not GROQ_KEY:
@@ -674,8 +658,6 @@ def generate_summary_data(grade, book_title, title, text):
     except Exception as e:
         print("Summary JSON parse error:", e)
         return {"summary": normalize_math_text(clean_json_text(raw)[:800]), "key_points": [], "self_test": []}
-
-# ---------------- HTML با KaTeX ----------------
 
 def math_to_latex(expr: str) -> str:
     s = to_ascii_digits(str(expr or ""))
@@ -855,8 +837,6 @@ def create_summary_html(out_path, grade_label, subject_label, title, data):
         f.write(html_content)
     return out_path
 
-# ---------------- طراحی PDF ----------------
-
 class DesignedCanvas(canvas.Canvas):
     def __init__(self, *args, footer_subject="", **kwargs):
         canvas.Canvas.__init__(self, *args, **kwargs)
@@ -975,20 +955,17 @@ def draw_question_block(c, y, idx, q_text, options):
     draw_rounded_box(c, left_x, y - total_h, inner_w, total_h, r=10,
                      fill_color=COLOR_WHITE, stroke_color=COLOR_BORDER, line_width=0.7)
 
-    # شماره سوال در دایره
     cx = right_x - 18; cy = y - 19
     c.setFillColor(COLOR_PRIMARY); c.circle(cx, cy, 11, stroke=0, fill=1)
     c.setFillColor(COLOR_WHITE); c.setFont(MATH_FONT_BOLD, 10.5)
     c.drawCentredString(cx, cy - 3.5, fa(str(idx)))
 
-    # متن سوال (مرکز عمودی هر خط)
     ty = y - 12
     for line, lh in zip(q_lines, q_line_heights):
         y_center = ty - lh / 2
         draw_mixed_line(c, right_x - 38, y_center, line, MATH_FONT_BOLD, 10.8)
         ty -= lh
 
-    # گزینه‌ها
     ty = y - q_block_h - 4
     if two_col_mode:
         bx_r = right_x - 6 - col_w
@@ -1009,7 +986,6 @@ def draw_question_block(c, y, idx, q_text, options):
                 lines = opt_lines_list[opt_i]
                 hs = opt_heights_list[opt_i]
                 total_lh = sum(hs)
-                # مرکز عمودی واقعی کادر:
                 box_center_y = row_y + (row_h - 2) / 2
                 cur_top = box_center_y + total_lh / 2
                 ly = cur_top
@@ -1094,7 +1070,8 @@ def draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title
         ans_h = sum(ans_hs)
 
         explain = q.get("explain", "")
-        exp_lines = wrap_mixed_lines(explain, MATH_FONT_REG, 9.2, inner_w - 54, c) if explain else []
+        exp_text = f"توضیح: {explain}" if explain else ""
+        exp_lines = wrap_mixed_lines(exp_text, MATH_FONT_REG, 9.2, inner_w - 54, c) if exp_text else []
         exp_hs = [line_height_for(l, 9.2) for l in exp_lines]
         exp_h = sum(exp_hs)
 
@@ -1131,9 +1108,7 @@ def draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title
         if exp_lines:
             c.setFillColor(COLOR_MUTED)
             ly = ty - 4
-            for idx_l, (line, lh) in enumerate(zip(exp_lines, exp_hs)):
-                if idx_l == 0:
-                    line = [("word", "توضیح:")] + list(line)
+            for line, lh in zip(exp_lines, exp_hs):
                 y_center = ly - lh / 2
                 draw_mixed_line(c, right_x - 18, y_center, line, MATH_FONT_REG, 9.2, color=COLOR_MUTED)
                 ly -= lh
@@ -1158,16 +1133,12 @@ def create_quiz_pdf(out_path, grade_label, subject_label, chapter_title, questio
     c.save()
     return out_path
 
-# ---------------- پیام‌های تلگرام ----------------
-
 def tg_math_text(text):
     s = normalize_math_text(str(text or ""))
     def repl(m):
         return "\u2066" + to_fa_digits(m.group(0)) + "\u2069"
     s = MATH_TOKEN_PAT.sub(repl, s)
     return to_fa_digits(s)
-
-# ---------------- منوها ----------------
 
 async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ctx.user_data.clear()
@@ -1306,8 +1277,6 @@ async def on_pdf_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ]
     await q.edit_message_text("تعداد سوال برای PDF؟", reply_markup=InlineKeyboardMarkup(kb))
 
-# ---------------- آزمون تعاملی ----------------
-
 def build_iq_question_kb(questions, q_idx):
     q = questions[q_idx]
     labels = []
@@ -1401,8 +1370,6 @@ async def on_iq_next(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     sess["idx"] = next_idx
     await send_iq_question(update, ctx)
 
-# ---------------- خلاصه HTML ----------------
-
 async def send_summary_html(update: Update, ctx: ContextTypes.DEFAULT_TYPE, grade, subj_key, title, text):
     await update.effective_chat.send_message("در حال آماده‌سازی خلاصه و ساخت فایل HTML تعاملی... ⏳")
     try:
@@ -1442,8 +1409,6 @@ async def on_summary_chapter(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     data = await asyncio.to_thread(get_book_data, book_id)
     ch = data["chapters"][idx]
     await send_summary_html(update, ctx, grade, subj_key, ch["title"], ch["text"])
-
-# ---------------- صفحه خاص ----------------
 
 async def on_pgstart(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query; await q.answer()
@@ -1532,8 +1497,6 @@ async def on_page_action(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     elif q.data == "pgs":
         await q.edit_message_text("در حال آماده‌سازی خلاصه HTML... ⏳")
         await send_summary_html(update, ctx, grade, subj_key, info["label"], info["text"])
-
-# ---------------- PDF و ادمین ----------------
 
 async def on_count(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query; await q.answer()

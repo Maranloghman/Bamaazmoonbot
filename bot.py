@@ -6,11 +6,16 @@ import html
 import ast
 import time
 import asyncio
+import hashlib
 import requests
 import fitz
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import google.generativeai as genai
 import arabic_reshaper
 from bidi.algorithm import get_display
+from PIL import Image
 from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.colors import HexColor, white
@@ -57,6 +62,7 @@ GROQ_MODELS = [
 ]
 
 os.makedirs("cache", exist_ok=True)
+os.makedirs("cache/math", exist_ok=True)
 
 GRADE_NAMES = {4: "پایه چهارم دبستان", 5: "پایه پنجم دبستان", 6: "پایه ششم دبستان"}
 
@@ -74,6 +80,7 @@ RUNTIME_SETTINGS = {"school_name": "آموزشگاه"}
 
 AI_CACHE = {}
 LAST_AI_CALL = 0.0
+MATH_IMG_CACHE = {}
 
 FONT_REG = "cache/Vazirmatn-Regular.ttf"
 FONT_BOLD = "cache/Vazirmatn-Bold.ttf"
@@ -107,43 +114,103 @@ def to_fa_digits(text):
 def to_ascii_digits(text):
     return str(text).translate(EN_DIGITS)
 
-# ---------------- اصلاح و ایزوله‌سازی ریاضی ----------------
+# ---------------- تشخیص و تبدیل ریاضی ----------------
 
-_NUM = r"[0-9]+(?:\.[0-9]+)?"
-_FRAC = r"[0-9]+/[0-9]+"
-_MIXED = r"[0-9]+\s+[0-9]+/[0-9]+"
-_TERM = f"(?:{_MIXED}|{_FRAC}|{_NUM})"
-_OP = r"[+\-×÷*=<>]"
+_TERM = r"(?:[0-9]+\s+[0-9]+/[0-9]+|[0-9]+/[0-9]+|[0-9]+(?:\.[0-9]+)?)"
+_OP = r"[+\-×÷=<>≤≥≠±*/^−]"
 _EXPR = f"{_TERM}(?:\\s*{_OP}\\s*{_TERM})+"
-MATH_PAT = re.compile(f"(?<![0-9/])({_EXPR}|{_MIXED}|{_FRAC})(?![0-9/])")
+
+MATH_TOKEN_PAT = re.compile(
+    f"(?<![0-9/])({_EXPR}|[0-9]+\\s+[0-9]+/[0-9]+|[0-9]+/[0-9]+)(?![0-9/])"
+)
 
 def normalize_math_text(s: str) -> str:
     s = str(s or "")
     s = to_ascii_digits(s)
     s = s.replace("／", "/").replace("−", "-")
     s = re.sub(r"\\frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}", r"\1/\2", s)
-    # اعداد مخلوط با «و» -> با فاصله
     s = re.sub(r"(\d)\s*و\s*(\d+\s*/\s*\d+)", r"\1 \2", s)
-    # حذف فاصله‌های دور اسلش
     s = re.sub(r"(\d)\s*/\s*(\d)", r"\1/\2", s)
-    # نیم‌فاصله بین ارقام -> فاصله
     s = re.sub(r"(?<=\d)\u200c(?=\d)", " ", s)
-    # عدد مخلوط چسبیده با خط تیره مثل 2-1/3 -> 2 1/3 (فقط وقتی خط تیره چسبیده باشد)
     s = re.sub(r"(?<![\d/])(\d)-(?=\d+/\d+)", r"\1 ", s)
-    # فاصله دور عملگرها
     s = re.sub(r"(?<=[0-9/])\s*([+×÷*=<>])\s*(?=[0-9])", r" \1 ", s)
     s = re.sub(r"[ \t]+", " ", s).strip()
     return s
 
-def isolate_math(s: str) -> str:
-    def repl(m):
-        return "\u202A" + m.group(1) + "\u202C"
-    return MATH_PAT.sub(repl, s)
+def math_to_latex(expr: str) -> str:
+    s = to_ascii_digits(str(expr or ""))
+    # √ placeholders
+    s = re.sub(r"√\s*\(([^)]+)\)", r"\\sqrt{\1}", s)
+    s = re.sub(r"√\s*(\d+(?:\.\d+)?)", r"\\sqrt{\1}", s)
+    # mixed
+    s = re.sub(r"(?<![\d.])(\d+)\s+(\d+)/(\d+)(?![\d.])", r"\1\\frac{\2}{\3}", s)
+    # fracs
+    s = re.sub(r"(?<![\d.])(\d+)/(\d+)(?![\d.])", r"\\frac{\1}{\2}", s)
+    # exponents unicode
+    for ch, exp in [("²", "2"), ("³", "3"), ("⁴", "4"), ("⁰", "0"), ("¹", "1")]:
+        s = s.replace(ch, f"^{exp}")
+    s = re.sub(r"\^(\d+)", r"^{\1}", s)
+    # unicode ops
+    s = s.replace("×", " \\times ").replace("÷", " \\div ").replace("·", " \\cdot ")
+    s = s.replace("≤", " \\leq ").replace("≥", " \\geq ").replace("≠", " \\neq ")
+    s = s.replace("±", " \\pm ").replace("∓", " \\mp ").replace("≈", " \\approx ")
+    s = s.replace("∞", " \\infty ").replace("π", " \\pi ")
+    s = s.replace("٪", " \\% ").replace("%", " \\% ")
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+def render_math_png(expr_or_latex: str, font_size_pt: float, is_latex: bool = False):
+    latex = expr_or_latex if is_latex else math_to_latex(expr_or_latex)
+    if not latex:
+        return None
+    key = (latex, round(font_size_pt, 2))
+    if key in MATH_IMG_CACHE and os.path.exists(MATH_IMG_CACHE[key][0]):
+        return MATH_IMG_CACHE[key]
+    h = hashlib.md5(f"{latex}|{font_size_pt}".encode("utf-8")).hexdigest()[:16]
+    out = f"cache/math/{h}.png"
+    if not os.path.exists(out):
+        try:
+            matplotlib.rcParams["mathtext.fontset"] = "cm"
+            fig = plt.figure(figsize=(0.01, 0.01))
+            fig.text(0, 0, f"${latex}$", fontsize=font_size_pt, color="#1E293B")
+            fig.savefig(out, dpi=300, transparent=True, bbox_inches="tight", pad_inches=0.02)
+            plt.close(fig)
+        except Exception as e:
+            print("math render error:", e)
+            try:
+                plt.close("all")
+            except Exception:
+                pass
+            return None
+    try:
+        img = Image.open(out)
+        w_pt = img.width * 72.0 / 300.0
+        h_pt = img.height * 72.0 / 300.0
+    except Exception:
+        return None
+    MATH_IMG_CACHE[key] = (out, w_pt, h_pt)
+    return MATH_IMG_CACHE[key]
+
+def split_tokens(text):
+    s = normalize_math_text(str(text or ""))
+    tokens = []
+    pos = 0
+    for m in MATH_TOKEN_PAT.finditer(s):
+        if m.start() > pos:
+            for w in s[pos:m.start()].split():
+                tokens.append(("word", w))
+        tokens.append(("math", m.group(0)))
+        pos = m.end()
+    if pos < len(s):
+        for w in s[pos:].split():
+            tokens.append(("word", w))
+    return tokens
+
+# ---------------- فونت فارسی برای متن ----------------
 
 def fa(text):
     s = str(text or "").replace("\u00A0", " ")
     s = normalize_math_text(s)
-    s = isolate_math(s)
     try:
         reshaped = arabic_reshaper.reshape(s)
     except Exception:
@@ -156,49 +223,9 @@ def fa(text):
     except Exception:
         disp = reshaped
     disp = re.sub(r"[\u202A-\u202E\u2066-\u2069]", "", disp)
-    disp = disp.translate(FA_DIGITS)
-    return disp
+    return disp.translate(FA_DIGITS)
 
-def tokenize_for_wrap(text):
-    s = normalize_math_text(str(text or ""))
-    tokens = []
-    pos = 0
-    for m in MATH_PAT.finditer(s):
-        before = s[pos:m.start()]
-        tokens.extend([w for w in before.split() if w])
-        math_part = m.group(0).replace(" ", "\u00A0")
-        tokens.append(math_part)
-        pos = m.end()
-    tail = s[pos:]
-    tokens.extend([w for w in tail.split() if w])
-    return tokens
-
-def html_math_text(text):
-    s = normalize_math_text(str(text or ""))
-    parts = []
-    pos = 0
-    def esc(t):
-        return to_fa_digits(html.escape(t, quote=False))
-    for m in MATH_PAT.finditer(s):
-        if m.start() > pos:
-            parts.append(esc(s[pos:m.start()]))
-        math_val = to_fa_digits(m.group(0))
-        parts.append(f'<span class="math" dir="ltr">{html.escape(math_val, quote=False)}</span>')
-        pos = m.end()
-    if pos < len(s):
-        parts.append(esc(s[pos:]))
-    return "".join(parts)
-
-def tg_math_text(text):
-    s = normalize_math_text(str(text or ""))
-    def repl(m):
-        return "\u2066" + to_fa_digits(m.group(0)) + "\u2069"
-    s = MATH_PAT.sub(repl, s)
-    s = to_fa_digits(s)
-    # digits inside isolates converted twice? to_fa_digits on Persian digits no-op; ASCII digits already converted
-    return s
-
-# ---------------- فونت و کش ----------------
+# ---------------- کش ----------------
 
 def ensure_fonts():
     files = {
@@ -213,7 +240,7 @@ def ensure_fonts():
                 with open(path, "wb") as f:
                     f.write(r.content)
             except Exception as e:
-                print("خطا در دانلود فونت:", e)
+                print("فونت:", e)
 
 def register_fonts():
     global FONTS_REGISTERED
@@ -312,7 +339,6 @@ def parse_json_safe(raw: str):
             return json.loads(candidate)
         except Exception:
             pass
-
     candidate = clean_json_text(raw)
     if "[" in candidate and "]" not in candidate:
         candidate += "]"
@@ -322,7 +348,6 @@ def parse_json_safe(raw: str):
         return ast.literal_eval(candidate)
     except Exception:
         pass
-
     raise ValueError("خروجی هوش مصنوعی JSON معتبر نبود")
 
 # ---------------- هوش مصنوعی ----------------
@@ -331,10 +356,7 @@ def call_groq(prompt: str, json_mode: bool = False) -> str:
     if not GROQ_KEY:
         raise Exception("GROQ_API_KEY تنظیم نشده")
     url = "https://api.groq.com/openai/v1/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {GROQ_KEY}",
-        "Content-Type": "application/json",
-    }
+    headers = {"Authorization": f"Bearer {GROQ_KEY}", "Content-Type": "application/json"}
     for model_name in GROQ_MODELS:
         try:
             payload = {
@@ -386,13 +408,11 @@ def call_ai(prompt: str, json_mode: bool = False) -> str:
     cache_key = str(hash(prompt))
     if cache_key in AI_CACHE:
         return AI_CACHE[cache_key]
-
     now = time.time()
     wait_s = 3 - (now - LAST_AI_CALL)
     if wait_s > 0:
         time.sleep(wait_s)
     LAST_AI_CALL = time.time()
-
     try:
         txt = call_gemini_once(prompt, json_mode=json_mode)
         AI_CACHE[cache_key] = txt
@@ -414,7 +434,8 @@ def generate_questions(grade, book_title, chapter_title, chapter_text, n):
 - برای اعداد مخلوط حتماً بین عدد صحیح و کسر فاصله بگذار؛ مثال: 2 1/3 (نه 21/3).
 - کسرها را به شکل a/b بنویس؛ مثال: 7/3.
 - عبارت‌های ریاضی را با فاصله و نمادهای استاندارد بنویس؛ مثال: 2 3/5 + 1 2/5.
-- خروجی فقط یک آرایه JSON معتبر باشد، بدون ``` و بدون توضیح اضافه، و بین همه‌ی آیتم‌ها کاما بگذار:
+- اگر جذر یا توان داری از √ و ^ استفاده کن.
+- خروجی فقط یک آرایه JSON معتبر باشد، بدون ``` و بدون توضیح اضافه:
 [{{"q":"متن سوال","options":["گزینه ۱","گزینه ۲","گزینه ۳","گزینه ۴"],"answer":0,"explain":"توضیح کوتاه"}}]
 متن:
 {snippet}
@@ -442,10 +463,8 @@ def generate_questions(grade, book_title, chapter_title, chapter_text, n):
                     cleaned = []
                     for o in opts:
                         o = str(o).strip()
-                        # فقط پیشوند حروف گزینه را حذف کن، نه اعداد مخلوط
                         o = re.sub(r"^\s*(?:[الفبجد]\s*[\)\-\.])\s*", "", o)
-                        o = normalize_math_text(o)
-                        cleaned.append(o)
+                        cleaned.append(normalize_math_text(o))
                     q["options"] = cleaned
                     q["explain"] = normalize_math_text(q.get("explain", ""))
                     valid.append(q)
@@ -463,7 +482,7 @@ def generate_summary_data(grade, book_title, title, text):
     prompt = f"""تو یک معلم {GRADE_NAMES.get(grade, str(grade))} هستی.
 از متن زیر (کتاب «{book_title}»، بخش «{title}») یک خلاصه کوتاه، ۵ نکته کلیدی و ۳ سوال خودآزمایی با جواب بساز.
 فارسی روان و ساده، مناسب دانش‌آموز {GRADE_NAMES.get(grade, str(grade))}.
-اگر عبارت ریاضی یا عدد مخلوط داری، آن را با فاصله و استاندارد بنویس (مثال: 2 1/3 و 7/3).
+اگر عبارت ریاضی یا عدد مخلوط داری، آن را با فاصله و استاندارد بنویس (مثال: 2 1/3 و 7/3 و 2 3/5 + 1 2/5).
 خروجی فقط یک شیء JSON معتبر باشد، بدون ``` و بدون توضیح اضافه:
 {{
   "summary": "متن خلاصه کوتاه...",
@@ -496,13 +515,28 @@ def generate_summary_data(grade, book_title, title, text):
         }
     except Exception as e:
         print("Summary JSON parse error:", e)
-        return {
-            "summary": normalize_math_text(clean_json_text(raw)[:800]),
-            "key_points": [],
-            "self_test": [],
-        }
+        return {"summary": normalize_math_text(clean_json_text(raw)[:800]), "key_points": [], "self_test": []}
 
-# ---------------- ساخت HTML خلاصه ----------------
+# ---------------- HTML با KaTeX ----------------
+
+def html_math_text(text):
+    s = normalize_math_text(str(text or ""))
+    parts = []
+    pos = 0
+    def esc(t):
+        t = html.escape(t, quote=False)
+        return to_fa_digits(t)
+    for m in MATH_TOKEN_PAT.finditer(s):
+        if m.start() > pos:
+            parts.append(esc(s[pos:m.start()]))
+        latex = math_to_latex(m.group(0))
+        if latex:
+            safe_latex = latex.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            parts.append(f'<span class="math">\\({safe_latex}\\)</span>')
+        pos = m.end()
+    if pos < len(s):
+        parts.append(esc(s[pos:]))
+    return "".join(parts)
 
 def create_summary_html(out_path, grade_label, subject_label, title, data):
     summary_html = html_math_text(data.get("summary", ""))
@@ -536,6 +570,10 @@ def create_summary_html(out_path, grade_label, subject_label, title, data):
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{full_title}</title>
     <link href="https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/Vazirmatn-font-face.css" rel="stylesheet" type="text/css" />
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"
+      onload="renderMathInElement(document.body, {{delimiters:[{{left:'\\\\(',right:'\\\\)',display:false}}]}});"></script>
     <style>
         :root {{
             --primary: #1E3A8A;
@@ -560,13 +598,7 @@ def create_summary_html(out_path, grade_label, subject_label, title, data):
             padding: 16px;
         }}
         .container {{ max-width: 720px; margin: 0 auto; }}
-        .math {{
-            direction: ltr;
-            unicode-bidi: isolate;
-            display: inline-block;
-            font-family: 'Vazirmatn', Tahoma, sans-serif;
-            white-space: nowrap;
-        }}
+        .math {{ direction: ltr; unicode-bidi: isolate; }}
         .header {{
             background: linear-gradient(135deg, var(--primary), var(--accent));
             color: #fff;
@@ -578,112 +610,57 @@ def create_summary_html(out_path, grade_label, subject_label, title, data):
             box-shadow: 0 8px 20px rgba(30, 58, 138, 0.25);
         }}
         .header::before {{
-            content: "";
-            position: absolute;
-            right: 0; top: 0; bottom: 0;
-            width: 10px;
-            background-color: var(--gold);
+            content: ""; position: absolute; right: 0; top: 0; bottom: 0;
+            width: 10px; background-color: var(--gold);
         }}
         .header h1 {{ font-size: 1.25rem; margin-bottom: 6px; }}
         .header p {{ font-size: 0.9rem; color: #DBEAFE; }}
         .badge {{
-            display: inline-block;
-            background: var(--gold-light);
-            color: var(--gold);
-            font-size: 0.75rem;
-            font-weight: bold;
-            padding: 3px 10px;
-            border-radius: 20px;
-            margin-top: 8px;
+            display: inline-block; background: var(--gold-light); color: var(--gold);
+            font-size: 0.75rem; font-weight: bold; padding: 3px 10px; border-radius: 20px; margin-top: 8px;
         }}
         .card {{
-            background: var(--card);
-            border-radius: 14px;
-            padding: 18px;
-            margin-bottom: 18px;
-            border: 1px solid var(--border);
-            box-shadow: 0 3px 10px rgba(0, 0, 0, 0.03);
+            background: var(--card); border-radius: 14px; padding: 18px; margin-bottom: 18px;
+            border: 1px solid var(--border); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.03);
         }}
         .section-title {{
-            font-size: 1.05rem;
-            color: var(--primary);
-            margin-bottom: 12px;
-            padding-bottom: 8px;
-            border-bottom: 2px solid var(--gold);
-            display: inline-block;
+            font-size: 1.05rem; color: var(--primary); margin-bottom: 12px; padding-bottom: 8px;
+            border-bottom: 2px solid var(--gold); display: inline-block;
         }}
         .summary-text {{ font-size: 0.96rem; text-align: justify; }}
         .key-points {{ list-style: none; }}
         .key-points li {{
-            display: flex;
-            align-items: flex-start;
-            gap: 12px;
-            background: #F8FAFC;
-            border-radius: 10px;
-            padding: 10px 12px;
-            margin-bottom: 8px;
+            display: flex; align-items: flex-start; gap: 12px;
+            background: #F8FAFC; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px;
             border: 1px solid #E2E8F0;
         }}
         .point-num {{
-            background: var(--accent);
-            color: #fff;
-            min-width: 26px;
-            height: 26px;
-            border-radius: 50%;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 0.85rem;
-            font-weight: bold;
-            margin-top: 3px;
+            background: var(--accent); color: #fff; min-width: 26px; height: 26px; border-radius: 50%;
+            display: flex; align-items: center; justify-content: center; font-size: 0.85rem; font-weight: bold; margin-top: 3px;
         }}
         details.quiz-item {{
-            background: #F8FAFC;
-            border: 1px solid var(--border);
-            border-radius: 12px;
-            margin-bottom: 10px;
-            overflow: hidden;
+            background: #F8FAFC; border: 1px solid var(--border); border-radius: 12px;
+            margin-bottom: 10px; overflow: hidden;
         }}
-        details.quiz-item[open] {{
-            background: var(--green-bg);
-            border-color: var(--green-border);
-        }}
+        details.quiz-item[open] {{ background: var(--green-bg); border-color: var(--green-border); }}
         details.quiz-item summary {{
-            cursor: pointer;
-            padding: 13px 15px;
-            font-weight: bold;
-            font-size: 0.95rem;
-            list-style: none;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
+            cursor: pointer; padding: 13px 15px; font-weight: bold; font-size: 0.95rem;
+            list-style: none; display: flex; justify-content: space-between; align-items: center;
         }}
         details.quiz-item summary::-webkit-details-marker {{ display: none; }}
         details.quiz-item summary::after {{
-            content: "مشاهده جواب 👇";
-            font-size: 0.75rem;
-            color: var(--accent);
-            background: #EFF6FF;
-            padding: 3px 9px;
-            border-radius: 15px;
-            white-space: nowrap;
+            content: "مشاهده جواب 👇"; font-size: 0.75rem; color: var(--accent);
+            background: #EFF6FF; padding: 3px 9px; border-radius: 15px; white-space: nowrap;
         }}
         details.quiz-item[open] summary::after {{
-            content: "بستن جواب 👆";
-            color: var(--green);
-            background: #D1FAE5;
+            content: "بستن جواب 👆"; color: var(--green); background: #D1FAE5;
         }}
         .answer {{
-            padding: 10px 15px 14px 15px;
-            font-size: 0.92rem;
-            color: #065F46;
+            padding: 10px 15px 14px 15px; font-size: 0.92rem; color: #065F46;
             border-top: 1px dashed var(--green-border);
         }}
         .footer-note {{
-            text-align: center;
-            color: var(--muted);
-            font-size: 0.8rem;
-            margin-top: 10px;
+            text-align: center; color: var(--muted); font-size: 0.8rem; margin-top: 10px;
         }}
     </style>
 </head>
@@ -727,7 +704,7 @@ def create_summary_html(out_path, grade_label, subject_label, title, data):
         f.write(html_content)
     return out_path
 
-# ---------------- طراحی PDF ----------------
+# ---------------- PDF با رندر ریاضی واقعی ----------------
 
 class DesignedCanvas(canvas.Canvas):
     def __init__(self, *args, footer_subject="", **kwargs):
@@ -751,17 +728,13 @@ class DesignedCanvas(canvas.Canvas):
     def _draw_footer(self, page_count):
         W, H = A4
         margin = 40
-        self.setStrokeColor(COLOR_BORDER)
-        self.setLineWidth(0.7)
+        self.setStrokeColor(COLOR_BORDER); self.setLineWidth(0.7)
         self.line(margin, 44, W - margin, 44)
-        self.setStrokeColor(COLOR_GOLD)
-        self.setLineWidth(1.8)
+        self.setStrokeColor(COLOR_GOLD); self.setLineWidth(1.8)
         self.line(W / 2 - 30, 44, W / 2 + 30, 44)
-        self.setFont("Vazirmatn-Bold", 8.5)
-        self.setFillColor(COLOR_PRIMARY)
+        self.setFont("Vazirmatn-Bold", 8.5); self.setFillColor(COLOR_PRIMARY)
         self.drawCentredString(W / 2, 29, fa(f"صفحه {self._pageNumber} از {page_count}"))
-        self.setFont("Vazirmatn-Regular", 8)
-        self.setFillColor(COLOR_MUTED)
+        self.setFont("Vazirmatn-Regular", 8); self.setFillColor(COLOR_MUTED)
         if self.footer_subject:
             self.drawRightString(W - margin, 29, fa(self.footer_subject))
         self.drawString(margin, 29, fa("ربات هوشمند طراحی سوال"))
@@ -771,13 +744,75 @@ def draw_rounded_box(c, x, y, w, h, r=8, fill_color=None, stroke_color=None, lin
     if fill_color is not None:
         c.setFillColor(fill_color)
     if stroke_color is not None:
-        c.setStrokeColor(stroke_color)
-        c.setLineWidth(line_width)
+        c.setStrokeColor(stroke_color); c.setLineWidth(line_width)
     c.roundRect(x, y, w, h, r, stroke=1 if stroke_color else 0, fill=1 if fill_color else 0)
     c.restoreState()
 
+# ---------------- چیدمان متن مخلوط ----------------
+
+def measure_token(tok, font_name, font_size, c):
+    kind, val = tok
+    if kind == "math":
+        res = render_math_png(val, font_size)
+        if res is None:
+            # fallback: treat as text
+            w = c.stringWidth(fa(val), font_name, font_size)
+            return ("word", val, w, None)
+        png, w, h = res
+        return ("math", png, w, h)
+    else:
+        w = c.stringWidth(fa(val), font_name, font_size)
+        return ("word", val, w, None)
+
+def wrap_mixed_lines(text, font_name, font_size, max_width, c):
+    tokens = split_tokens(text)
+    space_w = font_size * 0.35
+    measured = [measure_token(t, font_name, font_size, c) for t in tokens]
+    lines = []
+    cur = []
+    cur_w = 0
+    for item in measured:
+        add_w = item[2] + (space_w if cur else 0)
+        if cur_w + add_w > max_width and cur:
+            lines.append(cur)
+            cur = [item]
+            cur_w = item[2]
+        else:
+            cur.append(item)
+            cur_w += add_w
+    if cur:
+        lines.append(cur)
+    return lines
+
+def line_height_for(line, font_size):
+    mh = font_size * 1.4
+    for it in line:
+        if it[0] == "math":
+            mh = max(mh, it[3] + 4)
+    return mh
+
+def draw_mixed_line(c, x_right, y_baseline, line, font_name, font_size, space_w=None):
+    if space_w is None:
+        space_w = font_size * 0.35
+    x = x_right
+    for it in line:
+        if it[0] == "math":
+            _, png, w, h = it
+            img_y = y_baseline + font_size * 0.35 - h / 2
+            try:
+                c.drawImage(png, x - w, img_y, w, h, mask='auto')
+            except Exception as e:
+                print("drawImage err:", e)
+            x -= w + space_w
+        else:
+            _, val, w, _ = it
+            c.setFont(font_name, font_size)
+            c.setFillColor(COLOR_TEXT)
+            c.drawString(x - w, y_baseline, fa(val))
+            x -= w + space_w
+
 def wrap_persian(text, font_name, font_size, max_width, c):
-    words = tokenize_for_wrap(text)
+    words = str(text).split()
     lines = []
     cur = ""
     for w in words:
@@ -785,11 +820,12 @@ def wrap_persian(text, font_name, font_size, max_width, c):
         if c.stringWidth(fa(test), font_name, font_size) <= max_width or not cur:
             cur = test
         else:
-            lines.append(cur)
-            cur = w
+            lines.append(cur); cur = w
     if cur:
         lines.append(cur)
     return lines
+
+# ---------------- PDF: هدر و کارت‌ها ----------------
 
 def draw_page_header(c, subject_label, grade_label, chapter_title):
     W, H = A4
@@ -831,76 +867,92 @@ def draw_info_card(c, top_y, school_name="آموزشگاه"):
     c.drawString(margin + 14, y_card + 13, fa("نمره: .................."))
     return y_card - 18
 
+# ---------------- PDF: بلوک سوال ----------------
+
 def draw_question_block(c, y, idx, q_text, options):
     W, H = A4
     margin = 40
     right_x = W - margin
     left_x = margin
     inner_w = W - 2 * margin
+
+    # اندازه سوال
+    q_lines = wrap_mixed_lines(q_text, "Vazirmatn-Bold", 10.8, inner_w - 52, c)
+    q_line_heights = [line_height_for(l, 10.8) for l in q_lines]
+    q_block_h = sum(q_line_heights) + 14
+
+    # گزینه‌ها
     col_gap = 16
     col_w = (inner_w - col_gap) / 2
     text_max_w = col_w - 42
-    q_lines = wrap_persian(q_text, "Vazirmatn-Bold", 10.8, inner_w - 52, c)
-    opt_lines_list = [wrap_persian(str(opt), "Vazirmatn-Regular", 10, text_max_w, c) for opt in options]
-    max_opt_lines = max(len(l) for l in opt_lines_list)
-    two_col_mode = max_opt_lines <= 2
+    opt_lines_list = [wrap_mixed_lines(opt, "Vazirmatn-Regular", 10, text_max_w, c) for opt in options]
+    opt_heights_list = [[line_height_for(l, 10) for l in ol] for ol in opt_lines_list]
+
+    # تعداد خطوط برای تشخیص دوستونه
+    max_nlines = max(len(ol) for ol in opt_lines_list)
+    two_col_mode = max_nlines <= 2
+
+    # ارتفاع بخش گزینه‌ها
     if two_col_mode:
-        row1_h = max(len(opt_lines_list[0]), len(opt_lines_list[1])) * 14 + 12
-        row2_h = max(len(opt_lines_list[2]), len(opt_lines_list[3])) * 14 + 12
-        opt_area_h = row1_h + row2_h + 6
+        row1 = max(sum(opt_heights_list[0]), sum(opt_heights_list[1])) + 6
+        row2 = max(sum(opt_heights_list[2]), sum(opt_heights_list[3])) + 6
+        opt_area_h = row1 + row2 + 8
     else:
-        row_hs = [len(l) * 14 + 10 for l in opt_lines_list]
-        opt_area_h = sum(row_hs) + 12
-    q_block_h = len(q_lines) * 17 + 14
+        opt_area_h = sum(sum(hs) + 6 for hs in opt_heights_list) + 8
+
     total_h = q_block_h + opt_area_h + 14
     if y - total_h < 65:
         c.showPage()
         y = H - 55
+
     draw_rounded_box(c, left_x + 2, y - total_h - 2, inner_w, total_h, r=10, fill_color=COLOR_SHADOW)
     draw_rounded_box(c, left_x, y - total_h, inner_w, total_h, r=10,
                      fill_color=COLOR_WHITE, stroke_color=COLOR_BORDER, line_width=0.7)
-    cx = right_x - 18
-    cy = y - 19
-    c.setFillColor(COLOR_PRIMARY)
-    c.circle(cx, cy, 11, stroke=0, fill=1)
-    c.setFillColor(COLOR_WHITE)
-    c.setFont("Vazirmatn-Bold", 10.5)
+
+    # شماره سوال
+    cx = right_x - 18; cy = y - 19
+    c.setFillColor(COLOR_PRIMARY); c.circle(cx, cy, 11, stroke=0, fill=1)
+    c.setFillColor(COLOR_WHITE); c.setFont("Vazirmatn-Bold", 10.5)
     c.drawCentredString(cx, cy - 3.5, fa(str(idx)))
+
+    # متن سوال
     ty = y - 16
-    c.setFillColor(COLOR_TEXT)
-    c.setFont("Vazirmatn-Bold", 10.8)
-    for line in q_lines:
-        c.drawRightString(right_x - 38, ty, fa(line))
-        ty -= 17
+    for line, lh in zip(q_lines, q_line_heights):
+        draw_mixed_line(c, right_x - 38, ty, line, "Vazirmatn-Bold", 10.8)
+        ty -= lh
+
+    # گزینه‌ها
     ty = y - q_block_h - 4
     if two_col_mode:
         bx_r = right_x - 6 - col_w
         bx_l = left_x + 6
         for row_opts in ([0, 1], [2, 3]):
-            row_h = max(len(opt_lines_list[row_opts[0]]), len(opt_lines_list[row_opts[1]])) * 14 + 12
+            row_h = max(sum(opt_heights_list[row_opts[0]]), sum(opt_heights_list[row_opts[1]])) + 6
             row_y = ty - row_h
             for col_i, opt_i in enumerate(row_opts):
                 bx = bx_r if col_i == 0 else bx_l
                 draw_rounded_box(c, bx, row_y, col_w, row_h - 2, r=7,
                                  fill_color=COLOR_BLUE_BG, stroke_color=COLOR_BLUE_BORDER, line_width=0.7)
+                # نشان حرف گزینه
                 badge_cx = bx + col_w - 17
                 badge_cy = row_y + (row_h - 2) / 2
-                c.setFillColor(COLOR_ACCENT)
-                c.circle(badge_cx, badge_cy, 9, stroke=0, fill=1)
-                c.setFillColor(COLOR_WHITE)
-                c.setFont("Vazirmatn-Bold", 9.5)
+                c.setFillColor(COLOR_ACCENT); c.circle(badge_cx, badge_cy, 9, stroke=0, fill=1)
+                c.setFillColor(COLOR_WHITE); c.setFont("Vazirmatn-Bold", 9.5)
                 c.drawCentredString(badge_cx, badge_cy - 3.2, fa(OPTION_LETTERS[opt_i]))
-                c.setFillColor(COLOR_TEXT)
-                c.setFont("Vazirmatn-Regular", 10)
+                # متن گزینه
                 lines = opt_lines_list[opt_i]
-                ly = row_y + (row_h - 2) / 2 + (len(lines) - 1) * 7 - 3
-                for line in lines:
-                    c.drawRightString(bx + col_w - 32, ly, fa(line))
-                    ly -= 14
+                hs = opt_heights_list[opt_i]
+                total_lh = sum(hs)
+                cur_y_top = row_y + ((row_h - 2) + total_lh) / 2 - 4
+                ly = cur_y_top
+                for line, lh in zip(lines, hs):
+                    draw_mixed_line(c, bx + col_w - 32, ly, line, "Vazirmatn-Regular", 10)
+                    ly -= lh
             ty -= row_h + 6
     else:
         for opt_i, lines in enumerate(opt_lines_list):
-            box_h = len(lines) * 14 + 12
+            hs = opt_heights_list[opt_i]
+            box_h = sum(hs) + 8
             bx = left_x + 6
             bw = inner_w - 12
             box_y = ty - box_h
@@ -908,19 +960,19 @@ def draw_question_block(c, y, idx, q_text, options):
                              fill_color=COLOR_BLUE_BG, stroke_color=COLOR_BLUE_BORDER, line_width=0.7)
             badge_cx = bx + bw - 17
             badge_cy = box_y + (box_h - 2) / 2
-            c.setFillColor(COLOR_ACCENT)
-            c.circle(badge_cx, badge_cy, 9, stroke=0, fill=1)
-            c.setFillColor(COLOR_WHITE)
-            c.setFont("Vazirmatn-Bold", 9.5)
+            c.setFillColor(COLOR_ACCENT); c.circle(badge_cx, badge_cy, 9, stroke=0, fill=1)
+            c.setFillColor(COLOR_WHITE); c.setFont("Vazirmatn-Bold", 9.5)
             c.drawCentredString(badge_cx, badge_cy - 3.2, fa(OPTION_LETTERS[opt_i]))
-            c.setFillColor(COLOR_TEXT)
-            c.setFont("Vazirmatn-Regular", 10)
-            ly = box_y + (box_h - 2) / 2 + (len(lines) - 1) * 7 - 3
-            for line in lines:
-                c.drawRightString(bx + bw - 32, ly, fa(line))
-                ly -= 14
+            total_lh = sum(hs)
+            cur_y_top = box_y + ((box_h - 2) + total_lh) / 2 - 4
+            ly = cur_y_top
+            for line, lh in zip(lines, hs):
+                draw_mixed_line(c, bx + bw - 32, ly, line, "Vazirmatn-Regular", 10)
+                ly -= lh
             ty -= box_h + 4
     return y - total_h - 12
+
+# ---------------- PDF: پاسخنامه ----------------
 
 def draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title, school_name="آموزشگاه"):
     W, H = A4
@@ -931,88 +983,90 @@ def draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title
     c.showPage()
     y = draw_page_header(c, f"{subject_label} - پاسخنامه", grade_label, chapter_title)
     y = draw_info_card(c, y, school_name)
-    c.setFillColor(COLOR_PRIMARY)
-    c.setFont("Vazirmatn-Bold", 12.5)
+    c.setFillColor(COLOR_PRIMARY); c.setFont("Vazirmatn-Bold", 12.5)
     c.drawRightString(right_x, y - 10, fa("جدول کلید پاسخ‌ها"))
-    c.setStrokeColor(COLOR_GOLD)
-    c.setLineWidth(1.5)
+    c.setStrokeColor(COLOR_GOLD); c.setLineWidth(1.5)
     c.line(right_x - 120, y - 15, right_x, y - 15)
     y -= 28
-    cols = 5
-    cell_gap = 8
+    cols = 5; cell_gap = 8
     cell_w = (inner_w - (cols - 1) * cell_gap) / cols
     cell_h = 28
     for i, q in enumerate(questions):
-        col = i % cols
-        row = i // cols
+        col = i % cols; row = i // cols
         x = right_x - (col + 1) * cell_w - col * cell_gap
         cy = y - row * (cell_h + cell_gap) - cell_h
         draw_rounded_box(c, x, cy, cell_w, cell_h, r=6,
                          fill_color=COLOR_GREEN_BG, stroke_color=COLOR_GREEN_BORDER, line_width=0.8)
-        c.setFillColor(COLOR_MUTED)
-        c.setFont("Vazirmatn-Regular", 8.5)
+        c.setFillColor(COLOR_MUTED); c.setFont("Vazirmatn-Regular", 8.5)
         c.drawRightString(x + cell_w - 6, cy + 9, fa(f"سوال {i+1}"))
-        c.setFillColor(COLOR_GREEN)
-        c.setFont("Vazirmatn-Bold", 11.5)
+        c.setFillColor(COLOR_GREEN); c.setFont("Vazirmatn-Bold", 11.5)
         c.drawCentredString(x + cell_w / 2, cy + 8, fa(OPTION_LETTERS[q["answer"]]))
     rows_used = (len(questions) + cols - 1) // cols
     y -= rows_used * (cell_h + cell_gap) + 24
+
     if y < 130:
         c.showPage()
         y = draw_page_header(c, f"{subject_label} - پاسخ تشریحی", grade_label, chapter_title) - 10
-    c.setFillColor(COLOR_PRIMARY)
-    c.setFont("Vazirmatn-Bold", 12.5)
+    c.setFillColor(COLOR_PRIMARY); c.setFont("Vazirmatn-Bold", 12.5)
     c.drawRightString(right_x, y - 10, fa("پاسخنامه تشریحی"))
-    c.setStrokeColor(COLOR_GOLD)
-    c.setLineWidth(1.5)
+    c.setStrokeColor(COLOR_GOLD); c.setLineWidth(1.5)
     c.line(right_x - 120, y - 15, right_x, y - 15)
     y -= 30
+
     for i, q in enumerate(questions, 1):
-        q_lines = wrap_persian(q["q"], "Vazirmatn-Bold", 10.2, inner_w - 54, c)
+        q_lines = wrap_mixed_lines(q["q"], "Vazirmatn-Bold", 10.2, inner_w - 54, c)
+        q_hs = [line_height_for(l, 10.2) for l in q_lines]
+        q_h = sum(q_hs)
+
         ans_text = q["options"][q["answer"]]
         ans_line = f"گزینه صحیح: {OPTION_LETTERS[q['answer']]}) {ans_text}"
-        ans_lines = wrap_persian(ans_line, "Vazirmatn-Bold", 9.8, inner_w - 54, c)
+        ans_lines = wrap_mixed_lines(ans_line, "Vazirmatn-Bold", 9.8, inner_w - 54, c)
+        ans_hs = [line_height_for(l, 9.8) for l in ans_lines]
+        ans_h = sum(ans_hs)
+
         explain = q.get("explain", "")
-        exp_lines = wrap_persian(explain, "Vazirmatn-Regular", 9.2, inner_w - 54, c) if explain else []
-        card_h = max(len(q_lines) * 16 + 14, 34) + len(ans_lines) * 15 + 10 + (len(exp_lines) * 14 + 8 if exp_lines else 0) + 16
+        exp_lines = wrap_mixed_lines(explain, "Vazirmatn-Regular", 9.2, inner_w - 54, c) if explain else []
+        exp_hs = [line_height_for(l, 9.2) for l in exp_lines]
+        exp_h = sum(exp_hs)
+
+        card_h = max(q_h + 14, 34) + ans_h + 12 + (exp_h + 10 if exp_lines else 0) + 14
         if y - card_h < 70:
             c.showPage()
             y = draw_page_header(c, f"{subject_label} - پاسخ تشریحی", grade_label, chapter_title) - 10
+
         draw_rounded_box(c, left_x + 2, y - card_h - 2, inner_w, card_h, r=10, fill_color=COLOR_SHADOW)
         draw_rounded_box(c, left_x, y - card_h, inner_w, card_h, r=10,
                          fill_color=COLOR_LIGHT_BG, stroke_color=COLOR_BORDER, line_width=0.7)
-        cx = right_x - 16
-        cy = y - 17
-        c.setFillColor(COLOR_PRIMARY)
-        c.circle(cx, cy, 9.5, stroke=0, fill=1)
-        c.setFillColor(COLOR_WHITE)
-        c.setFont("Vazirmatn-Bold", 9.5)
+        cx = right_x - 16; cy = y - 17
+        c.setFillColor(COLOR_PRIMARY); c.circle(cx, cy, 9.5, stroke=0, fill=1)
+        c.setFillColor(COLOR_WHITE); c.setFont("Vazirmatn-Bold", 9.5)
         c.drawCentredString(cx, cy - 3.2, fa(str(i)))
+
         ty = y - 14
-        c.setFillColor(COLOR_TEXT)
-        c.setFont("Vazirmatn-Bold", 10.2)
-        for line in q_lines:
-            c.drawRightString(right_x - 34, ty, fa(line))
-            ty -= 16
+        for line, lh in zip(q_lines, q_hs):
+            draw_mixed_line(c, right_x - 34, ty, line, "Vazirmatn-Bold", 10.2)
+            ty -= lh
         ty -= 4
-        ans_box_h = len(ans_lines) * 15 + 6
+
+        ans_box_h = ans_h + 10
         draw_rounded_box(c, left_x + 10, ty - ans_box_h, inner_w - 20, ans_box_h, r=6,
                          fill_color=COLOR_GREEN_BG, stroke_color=COLOR_GREEN_BORDER, line_width=0.7)
-        c.setFillColor(COLOR_GREEN)
-        c.setFont("Vazirmatn-Bold", 9.8)
         ly = ty - 11
-        for line in ans_lines:
-            c.drawRightString(right_x - 18, ly, fa(line))
-            ly -= 15
+        for line, lh in zip(ans_lines, ans_hs):
+            draw_mixed_line(c, right_x - 18, ly, line, "Vazirmatn-Bold", 9.8)
+            ly -= lh
         ty -= ans_box_h + 6
+
         if exp_lines:
             c.setFillColor(COLOR_MUTED)
-            c.setFont("Vazirmatn-Regular", 9.2)
             ly = ty - 2
-            for idx_l, line in enumerate(exp_lines):
-                prefix = "توضیح: " if idx_l == 0 else "       "
-                c.drawRightString(right_x - 18, ly, fa(prefix + line))
-                ly -= 14
+            for idx_l, (line, lh) in enumerate(zip(exp_lines, exp_hs)):
+                if idx_l == 0 and line and line[0][0] == "word":
+                    line = [("word", "توضیح:")] + list(line)
+                draw_mixed_line(c, right_x - 18, ly, line, "Vazirmatn-Regular", 9.2)
+                ly -= lh
+            ty = ly
+
         y -= card_h + 12
 
 def create_quiz_pdf(out_path, grade_label, subject_label, chapter_title, questions, school_name="آموزشگاه"):
@@ -1023,8 +1077,7 @@ def create_quiz_pdf(out_path, grade_label, subject_label, chapter_title, questio
     y = H - 28
     y = draw_page_header(c, subject_label, grade_label, chapter_title)
     y = draw_info_card(c, y, school_name)
-    c.setFillColor(COLOR_MUTED)
-    c.setFont("Vazirmatn-Regular", 9)
+    c.setFillColor(COLOR_MUTED); c.setFont("Vazirmatn-Regular", 9)
     c.drawRightString(W - 40, y - 4, fa("توجه: گزینه صحیح هر سوال را با دقت انتخاب کنید."))
     y -= 22
     for i, q in enumerate(questions, 1):
@@ -1032,6 +1085,16 @@ def create_quiz_pdf(out_path, grade_label, subject_label, chapter_title, questio
     draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title, school_name)
     c.save()
     return out_path
+
+# ---------------- پیام‌های تلگرام با ریاضی خواناتر ----------------
+
+def tg_math_text(text):
+    s = normalize_math_text(str(text or ""))
+    # برای تلگرام: از \u2066 ... \u2069 برای ایزوله کردن عبارت‌های ریاضی
+    def repl(m):
+        return "\u2066" + to_fa_digits(m.group(0)) + "\u2069"
+    s = MATH_TOKEN_PAT.sub(repl, s)
+    return to_fa_digits(s)
 
 # ---------------- منوها ----------------
 
@@ -1062,10 +1125,7 @@ async def menu_books(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         InlineKeyboardButton("پایه پنجم دبستان", callback_data="grade:5"),
         InlineKeyboardButton("پایه ششم دبستان", callback_data="grade:6"),
     ]]
-    await update.message.reply_text(
-        "📚 لطفاً پایه تحصیلی خود را انتخاب کنید:",
-        reply_markup=InlineKeyboardMarkup(kb)
-    )
+    await update.message.reply_text("📚 لطفاً پایه تحصیلی خود را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb))
 
 async def menu_page(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ctx.user_data.clear()
@@ -1074,10 +1134,7 @@ async def menu_page(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         InlineKeyboardButton("پایه پنجم", callback_data="pgstart:5"),
         InlineKeyboardButton("پایه ششم", callback_data="pgstart:6"),
     ]]
-    await update.message.reply_text(
-        "🔢 ابتدا پایه کتاب را انتخاب کنید:",
-        reply_markup=InlineKeyboardMarkup(kb)
-    )
+    await update.message.reply_text("🔢 ابتدا پایه کتاب را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb))
 
 async def menu_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ctx.user_data.clear()
@@ -1087,13 +1144,12 @@ async def menu_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "• 🔢 محتوای یک صفحه خاص: شماره صفحه PDF را وارد کنید.\n"
         "• 🏠 منوی اصلی: ریست و بازگشت به همین منو.\n"
         "• /start: ریست کامل.\n\n"
-        "برای خلاصه هر فصل یا صفحه، گزینه «📝 خلاصه HTML تعاملی» را بزنید تا فایل HTML ارسال شود."
+        "کسرها، اعداد مخلوط، رادیکال و علامت‌های ریاضی در PDF و HTML به‌شکل استاندارد نمایش داده می‌شوند."
     )
     await update.message.reply_text(txt, reply_markup=main_menu_keyboard(update.effective_user.id))
 
 async def show_home(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
+    q = update.callback_query; await q.answer()
     kb = [[InlineKeyboardButton("ورود به ربات طراحی سوال هوشمند", callback_data="enter")]]
     if is_admin(q.from_user.id):
         kb.append([InlineKeyboardButton("🛠 پنل مدیریت", callback_data="admin_panel")])
@@ -1103,8 +1159,7 @@ async def show_home(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 async def on_enter(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
+    q = update.callback_query; await q.answer()
     kb = [
         [
             InlineKeyboardButton("پایه چهارم دبستان", callback_data="grade:4"),
@@ -1116,8 +1171,7 @@ async def on_enter(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await q.edit_message_text("لطفاً پایه تحصیلی خود را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb))
 
 async def on_grade(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
+    q = update.callback_query; await q.answer()
     grade = int(q.data.split(":")[1])
     kb = [
         [InlineKeyboardButton("ریاضی", callback_data=f"subj:math:{grade}")],
@@ -1132,8 +1186,7 @@ async def on_grade(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 async def on_subject(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
+    q = update.callback_query; await q.answer()
     _, subj_key, grade_str = q.data.split(":")
     grade = int(grade_str)
     subj_label = SUBJECTS[subj_key]["label"]
@@ -1157,11 +1210,9 @@ async def on_subject(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 async def on_chapter(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
+    q = update.callback_query; await q.answer()
     _, subj_key, grade_str, idx_str = q.data.split(":")
-    grade = int(grade_str)
-    idx = int(idx_str)
+    grade = int(grade_str); idx = int(idx_str)
     kb = [
         [InlineKeyboardButton("🎮 آزمون تعاملی (در تلگرام)", callback_data=f"iqc:{subj_key}:{grade}:{idx}")],
         [InlineKeyboardButton("📄 ساخت دفترچه PDF", callback_data=f"pdfm:{subj_key}:{grade}:{idx}")],
@@ -1171,11 +1222,9 @@ async def on_chapter(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await q.edit_message_text("چه نوع محتوایی می‌خواهید؟", reply_markup=InlineKeyboardMarkup(kb))
 
 async def on_pdf_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
+    q = update.callback_query; await q.answer()
     _, subj_key, grade_str, idx_str = q.data.split(":")
-    grade = int(grade_str)
-    idx = int(idx_str)
+    grade = int(grade_str); idx = int(idx_str)
     kb = [
         [
             InlineKeyboardButton("۵ سوال", callback_data=f"q:{subj_key}:{grade}:{idx}:5"),
@@ -1207,11 +1256,9 @@ def build_iq_question_kb(questions, q_idx):
     return InlineKeyboardMarkup(rows)
 
 async def start_interactive_chapter(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
+    q = update.callback_query; await q.answer()
     _, subj_key, grade_str, idx_str = q.data.split(":")
-    grade = int(grade_str)
-    idx = int(idx_str)
+    grade = int(grade_str); idx = int(idx_str)
     await q.edit_message_text("در حال ساخت آزمون تعاملی... ⏳")
     book_id = await asyncio.to_thread(find_book_id, grade, subj_key)
     data = await asyncio.to_thread(get_book_data, book_id)
@@ -1231,11 +1278,9 @@ async def send_iq_question(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     sess = ctx.user_data.get("iq")
     if not sess:
         return
-    idx = sess["idx"]
-    qs = sess["qs"]
+    idx = sess["idx"]; qs = sess["qs"]
     if idx >= len(qs):
-        score = sess["score"]
-        total = len(qs)
+        score = sess["score"]; total = len(qs)
         await update.effective_chat.send_message(f"🎉 پایان آزمون!\nامتیاز شما: {score} از {total}")
         ctx.user_data.pop("iq", None)
         return
@@ -1248,11 +1293,9 @@ async def send_iq_question(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.effective_chat.send_message(txt, reply_markup=kb)
 
 async def on_iq_answer(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
+    q = update.callback_query; await q.answer()
     _, q_idx_str, opt_str = q.data.split(":")
-    q_idx = int(q_idx_str)
-    opt = int(opt_str)
+    q_idx = int(q_idx_str); opt = int(opt_str)
     sess = ctx.user_data.get("iq")
     if not sess:
         await q.edit_message_text("آزمون منقضی شده است.")
@@ -1277,8 +1320,7 @@ async def on_iq_answer(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await q.edit_message_text(txt, reply_markup=InlineKeyboardMarkup(kb))
 
 async def on_iq_next(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
+    q = update.callback_query; await q.answer()
     _, next_idx_str = q.data.split(":")
     next_idx = int(next_idx_str)
     sess = ctx.user_data.get("iq")
@@ -1297,26 +1339,19 @@ async def send_summary_html(update: Update, ctx: ContextTypes.DEFAULT_TYPE, grad
     except Exception as e:
         await update.effective_chat.send_message(f"خطا در خلاصه: {str(e)[:120]}")
         return
-
     summary_txt = data.get("summary", "").strip()
     if summary_txt:
         await update.effective_chat.send_message(f"📝 خلاصه «{title}»:\n\n{tg_math_text(summary_txt)[:3500]}")
-
     safe_name = re.sub(r"[^\w\u0600-\u06FF]+", "_", title)[:40]
     html_out = f"cache/summary_{update.effective_chat.id}_{safe_name}.html"
     try:
         await asyncio.to_thread(
-            create_summary_html,
-            html_out,
-            GRADE_NAMES[grade],
-            SUBJECTS[subj_key]["label"],
-            title,
-            data,
+            create_summary_html, html_out,
+            GRADE_NAMES[grade], SUBJECTS[subj_key]["label"], title, data,
         )
     except Exception as e:
         await update.effective_chat.send_message(f"خطا در ساخت HTML: {str(e)[:120]}")
         return
-
     with open(html_out, "rb") as f:
         await update.effective_chat.send_document(
             document=f,
@@ -1324,16 +1359,14 @@ async def send_summary_html(update: Update, ctx: ContextTypes.DEFAULT_TYPE, grad
             caption=(
                 f"📘 {SUBJECTS[subj_key]['label']} - {GRADE_NAMES[grade]}\n"
                 f"📖 {title}\n"
-                "این فایل HTML تعاملی است؛ در مرورگر گوشی باز کن و روی هر سوال بزن تا جوابش را ببینی."
+                "این فایل HTML تعاملی است؛ در مرورگر گوشی باز کن (نیاز به اینترنت برای نمایش ریاضی) و روی هر سوال بزن."
             )
         )
 
 async def on_summary_chapter(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
+    q = update.callback_query; await q.answer()
     _, subj_key, grade_str, idx_str = q.data.split(":")
-    grade = int(grade_str)
-    idx = int(idx_str)
+    grade = int(grade_str); idx = int(idx_str)
     book_id = await asyncio.to_thread(find_book_id, grade, subj_key)
     data = await asyncio.to_thread(get_book_data, book_id)
     ch = data["chapters"][idx]
@@ -1342,8 +1375,7 @@ async def on_summary_chapter(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 # ---------------- صفحه خاص ----------------
 
 async def on_pgstart(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
+    q = update.callback_query; await q.answer()
     grade = int(q.data.split(":")[1])
     kb = [
         [InlineKeyboardButton("ریاضی", callback_data=f"pgsubj:math:{grade}")],
@@ -1357,8 +1389,7 @@ async def on_pgstart(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 async def on_pgsubj(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
+    q = update.callback_query; await q.answer()
     _, subj_key, grade_str = q.data.split(":")
     grade = int(grade_str)
     ctx.user_data["awaiting_page"] = {"subj_key": subj_key, "grade": grade}
@@ -1377,8 +1408,7 @@ async def on_page_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("لطفاً فقط شماره صفحه را به عدد بفرستید (یا 🏠 منوی اصلی را بزنید).")
         return
     page_num = int(txt)
-    subj_key = info["subj_key"]
-    grade = info["grade"]
+    subj_key = info["subj_key"]; grade = info["grade"]
     ctx.user_data["awaiting_page"] = None
     book_id = await asyncio.to_thread(find_book_id, grade, subj_key)
     if not book_id:
@@ -1397,11 +1427,8 @@ async def on_page_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("این صفحه متن کافی ندارد. صفحه دیگری امتحان کنید.")
         return
     ctx.user_data["page_info"] = {
-        "page": page_num,
-        "text": page_text,
-        "subj_key": subj_key,
-        "grade": grade,
-        "label": f"صفحه {page_num}",
+        "page": page_num, "text": page_text,
+        "subj_key": subj_key, "grade": grade, "label": f"صفحه {page_num}",
     }
     kb = [
         [InlineKeyboardButton("🎮 آزمون تعاملی این صفحه (۳ سوال)", callback_data="pga")],
@@ -1413,14 +1440,12 @@ async def on_page_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 async def on_page_action(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
+    q = update.callback_query; await q.answer()
     info = ctx.user_data.get("page_info")
     if not info:
         await q.edit_message_text("اطلاعات صفحه منقضی شده است. از منوی پایین دوباره شروع کنید.")
         return
-    grade = info["grade"]
-    subj_key = info["subj_key"]
+    grade = info["grade"]; subj_key = info["subj_key"]
     if q.data == "pga":
         await q.edit_message_text("در حال ساخت آزمون تعاملی برای این صفحه... ⏳")
         try:
@@ -1440,12 +1465,9 @@ async def on_page_action(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 # ---------------- PDF و ادمین ----------------
 
 async def on_count(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
+    q = update.callback_query; await q.answer()
     _, subj_key, grade_str, idx_str, n_str = q.data.split(":")
-    grade = int(grade_str)
-    idx = int(idx_str)
-    n = int(n_str)
+    grade = int(grade_str); idx = int(idx_str); n = int(n_str)
     await q.edit_message_text("در حال طراحی سوال و ساخت PDF... ⏳")
     book_id = await asyncio.to_thread(find_book_id, grade, subj_key)
     data = await asyncio.to_thread(get_book_data, book_id)
@@ -1491,8 +1513,7 @@ async def admin_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 async def admin_panel_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
+    q = update.callback_query; await q.answer()
     if not is_admin(q.from_user.id):
         await q.edit_message_text("⛔ دسترسی ندارید.")
         return
@@ -1505,8 +1526,7 @@ async def admin_panel_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         ]
         await q.edit_message_text("🛠 پنل مدیریت", reply_markup=InlineKeyboardMarkup(kb))
     elif q.data == "admin_status":
-        books = load_books_index()
-        chapters = load_precomputed_chapters()
+        books = load_books_index(); chapters = load_precomputed_chapters()
         txt = (
             "📊 وضعیت:\n"
             f"• کتاب‌ها در کش: {len(books)}\n"
@@ -1528,10 +1548,7 @@ async def admin_panel_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 def trigger_github_cache_workflow():
     try:
         url = f"https://api.github.com/repos/{GH_REPO}/actions/workflows/build_cache.yml/dispatches"
-        headers = {
-            "Authorization": f"Bearer {GH_TOKEN}",
-            "Accept": "application/vnd.github+json",
-        }
+        headers = {"Authorization": f"Bearer {GH_TOKEN}", "Accept": "application/vnd.github+json"}
         r = requests.post(url, headers=headers, json={"ref": "main"}, timeout=30)
         if r.status_code == 204:
             return True, "درخواست به‌روزرسانی کش ارسال شد."
@@ -1541,27 +1558,18 @@ def trigger_github_cache_workflow():
 
 async def on_text_general(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     text = (update.message.text or "").strip()
-
     if "منوی اصلی" in text:
-        await menu_home(update, ctx)
-        return
+        await menu_home(update, ctx); return
     if "انتخاب کتاب" in text:
-        await menu_books(update, ctx)
-        return
+        await menu_books(update, ctx); return
     if "صفحه خاص" in text:
-        await menu_page(update, ctx)
-        return
+        await menu_page(update, ctx); return
     if "راهنما" in text:
-        await menu_help(update, ctx)
-        return
+        await menu_help(update, ctx); return
     if "پنل مدیریت" in text:
-        await admin_cmd(update, ctx)
-        return
-
+        await admin_cmd(update, ctx); return
     if ctx.user_data.get("awaiting_page"):
-        await on_page_text(update, ctx)
-        return
-
+        await on_page_text(update, ctx); return
     if ctx.user_data.get("awaiting_school"):
         if not is_admin(update.effective_user.id):
             return
@@ -1573,7 +1581,6 @@ async def on_text_general(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("نام نامعتبر است.")
         ctx.user_data["awaiting_school"] = False
         return
-
     await update.message.reply_text(
         "لطفاً از دکمه‌های منوی پایین صفحه استفاده کنید یا /start را بزنید.",
         reply_markup=main_menu_keyboard(update.effective_user.id)
@@ -1590,10 +1597,8 @@ async def error_handler(update: object, ctx: ContextTypes.DEFAULT_TYPE):
 def main():
     app = ApplicationBuilder().token(BOT_TOKEN).build()
     app.add_error_handler(error_handler)
-
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("admin", admin_cmd))
-
     app.add_handler(CallbackQueryHandler(show_home, pattern=r"^home$"))
     app.add_handler(CallbackQueryHandler(on_enter, pattern=r"^enter$"))
     app.add_handler(CallbackQueryHandler(on_grade, pattern=r"^grade:"))
@@ -1609,7 +1614,6 @@ def main():
     app.add_handler(CallbackQueryHandler(on_iq_next, pattern=r"^iqnext:"))
     app.add_handler(CallbackQueryHandler(on_summary_chapter, pattern=r"^sumc:"))
     app.add_handler(CallbackQueryHandler(admin_panel_cb, pattern=r"^admin_"))
-
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text_general))
     app.run_polling()
 

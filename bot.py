@@ -199,7 +199,6 @@ def find_book_id(grade, subject_key):
     if cache_key in BOOK_ID_CACHE:
         return BOOK_ID_CACHE[cache_key]
 
-    # ۱) از books.json آماده
     index = load_books_index()
     key = f"{grade}:{subject_key}"
     if key in index:
@@ -208,7 +207,6 @@ def find_book_id(grade, subject_key):
         BOOK_TITLE_CACHE[bid] = index[key].get("title") or f"{SUBJECTS[subject_key]['label']} {GRADE_NAMES[grade]}"
         return bid
 
-    # ۲) اسکرپ پشتیبان
     books = get_primary_catalog()
     grade_kws = GRADE_KEYWORDS.get(grade, [])
     subj_kws = SUBJECTS[subject_key]["keywords"]
@@ -303,15 +301,12 @@ def extract_chapters_from_pdf(pdf_path):
     return CHAPTER_CACHE[pdf_path]
 
 def get_chapters_for_book(book_id):
-    """اول از کش آماده chapters.json.gz، بعد از cache/{id}.json، در نهایت دانلود PDF"""
-    # ۱) کش آماده در گیت‌هاب
     pre = load_precomputed_chapters()
     if str(book_id) in pre:
         return pre[str(book_id)]
     if book_id in pre:
         return pre[book_id]
 
-    # ۲) کش محلی JSON
     local_json = f"cache/{book_id}.json"
     if os.path.exists(local_json):
         try:
@@ -322,7 +317,6 @@ def get_chapters_for_book(book_id):
         except Exception:
             pass
 
-    # ۳) دانلود PDF و استخراج
     pdf_path = download_pdf(book_id)
     chapters = extract_chapters_from_pdf(pdf_path)
     try:
@@ -765,7 +759,7 @@ def create_quiz_pdf(out_path, grade_label, subject_label, chapter_title, questio
     c.save()
     return out_path
 
-# ---------------- هندلرهای تلگرام ----------------
+# ---------------- هندلرهای تلگرام با دکمه بازگشت ----------------
 
 async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     kb = [[InlineKeyboardButton("ورود به ربات طراحی سوال هوشمند", callback_data="enter")]]
@@ -774,14 +768,26 @@ async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         reply_markup=InlineKeyboardMarkup(kb)
     )
 
+async def show_home(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    kb = [[InlineKeyboardButton("ورود به ربات طراحی سوال هوشمند", callback_data="enter")]]
+    await q.edit_message_text(
+        "🌟 به ربات طراحی سوال هوشمند خوش آمدید\n\nبرای شروع روی دکمه زیر بزنید:",
+        reply_markup=InlineKeyboardMarkup(kb)
+    )
+
 async def on_enter(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
-    kb = [[
-        InlineKeyboardButton("پایه چهارم دبستان", callback_data="grade:4"),
-        InlineKeyboardButton("پایه پنجم دبستان", callback_data="grade:5"),
-        InlineKeyboardButton("پایه ششم دبستان", callback_data="grade:6"),
-    ]]
+    kb = [
+        [
+            InlineKeyboardButton("پایه چهارم دبستان", callback_data="grade:4"),
+            InlineKeyboardButton("پایه پنجم دبستان", callback_data="grade:5"),
+            InlineKeyboardButton("پایه ششم دبستان", callback_data="grade:6"),
+        ],
+        [InlineKeyboardButton("🔙 بازگشت به منوی اصلی", callback_data="home")],
+    ]
     await q.edit_message_text(
         "لطفاً پایه تحصیلی خود را انتخاب کنید:",
         reply_markup=InlineKeyboardMarkup(kb)
@@ -796,6 +802,7 @@ async def on_grade(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("فارسی", callback_data=f"subj:farsi:{grade}")],
         [InlineKeyboardButton("علوم", callback_data=f"subj:science:{grade}")],
         [InlineKeyboardButton("تعلیمات اجتماعی", callback_data=f"subj:social:{grade}")],
+        [InlineKeyboardButton("🔙 بازگشت به انتخاب پایه", callback_data="enter")],
     ]
     await q.edit_message_text(
         f"{GRADE_NAMES[grade]} انتخاب شد.\nلطفاً درس مورد نظر را انتخاب کنید:",
@@ -814,21 +821,28 @@ async def on_subject(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     try:
         book_id = await asyncio.to_thread(find_book_id, grade, subj_key)
         if not book_id:
-            await q.edit_message_text(f"کتاب {subj_label} برای {GRADE_NAMES[grade]} پیدا نشد.")
+            kb = [[InlineKeyboardButton("🔙 بازگشت به انتخاب درس", callback_data=f"grade:{grade}")]]
+            await q.edit_message_text(
+                f"کتاب {subj_label} برای {GRADE_NAMES[grade]} پیدا نشد.",
+                reply_markup=InlineKeyboardMarkup(kb)
+            )
             return
         chapters = await asyncio.to_thread(get_chapters_for_book, book_id)
     except Exception as e:
-        await q.edit_message_text(f"خطا در دریافت کتاب: {e}")
+        kb = [[InlineKeyboardButton("🔙 بازگشت به انتخاب درس", callback_data=f"grade:{grade}")]]
+        await q.edit_message_text(f"خطا در دریافت کتاب: {e}", reply_markup=InlineKeyboardMarkup(kb))
         return
 
     if not chapters:
-        await q.edit_message_text("فصلی برای این کتاب استخراج نشد.")
+        kb = [[InlineKeyboardButton("🔙 بازگشت به انتخاب درس", callback_data=f"grade:{grade}")]]
+        await q.edit_message_text("فصلی برای این کتاب استخراج نشد.", reply_markup=InlineKeyboardMarkup(kb))
         return
 
     kb = [
         [InlineKeyboardButton(ch["title"], callback_data=f"ch:{subj_key}:{grade}:{i}")]
         for i, ch in enumerate(chapters)
     ]
+    kb.append([InlineKeyboardButton("🔙 بازگشت به انتخاب درس", callback_data=f"grade:{grade}")])
     await q.edit_message_text(
         f"کتاب {subj_label} {GRADE_NAMES[grade]}\nفصل یا درس مورد نظر را انتخاب کنید:",
         reply_markup=InlineKeyboardMarkup(kb)
@@ -841,11 +855,14 @@ async def on_chapter(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     grade = int(grade_str)
     idx = int(idx_str)
 
-    kb = [[
-        InlineKeyboardButton("۵ سوال", callback_data=f"q:{subj_key}:{grade}:{idx}:5"),
-        InlineKeyboardButton("۱۰ سوال", callback_data=f"q:{subj_key}:{grade}:{idx}:10"),
-        InlineKeyboardButton("۱۵ سوال", callback_data=f"q:{subj_key}:{grade}:{idx}:15"),
-    ]]
+    kb = [
+        [
+            InlineKeyboardButton("۵ سوال", callback_data=f"q:{subj_key}:{grade}:{idx}:5"),
+            InlineKeyboardButton("۱۰ سوال", callback_data=f"q:{subj_key}:{grade}:{idx}:10"),
+            InlineKeyboardButton("۱۵ سوال", callback_data=f"q:{subj_key}:{grade}:{idx}:15"),
+        ],
+        [InlineKeyboardButton("🔙 بازگشت به انتخاب فصل", callback_data=f"subj:{subj_key}:{grade}")],
+    ]
     await q.edit_message_text(
         "چند سوال می‌خواهید؟",
         reply_markup=InlineKeyboardMarkup(kb)
@@ -916,6 +933,7 @@ async def on_count(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 def main():
     app = ApplicationBuilder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CallbackQueryHandler(show_home, pattern=r"^home$"))
     app.add_handler(CallbackQueryHandler(on_enter, pattern=r"^enter$"))
     app.add_handler(CallbackQueryHandler(on_grade, pattern=r"^grade:"))
     app.add_handler(CallbackQueryHandler(on_subject, pattern=r"^subj:"))

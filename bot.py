@@ -3,6 +3,7 @@ import re
 import json
 import gzip
 import html
+import ast
 import time
 import asyncio
 import requests
@@ -191,9 +192,56 @@ def get_book_data(book_id):
         "pages": data.get("pages", []),
     }
 
+# ---------------- اصلاح‌گر JSON ----------------
+
+def clean_json_text(raw: str) -> str:
+    s = (raw or "").strip()
+    s = re.sub(r"^```(?:json)?\s*", "", s, flags=re.MULTILINE | re.IGNORECASE)
+    s = re.sub(r"```$", "", s, flags=re.MULTILINE)
+    s = s.replace("“", '"').replace("”", '"').replace("’", "'")
+    # حذف کاماهای اضافه قبل از ] یا }
+    s = re.sub(r",\s*([\]}])", r"\1", s)
+    return s.strip()
+
+def extract_json_block(raw: str, open_ch="[", close_ch="]"):
+    s = clean_json_text(raw)
+    start = s.find(open_ch)
+    end = s.rfind(close_ch)
+    if start != -1 and end != -1 and end > start:
+        return s[start:end + 1]
+    return s
+
+def parse_json_safe(raw: str):
+    """تلاش برای خواندن JSON با چند روش؛ اگر کاما/علامت کم بود خودش درست می‌کند."""
+    # ۱) مستقیم
+    for candidate in (clean_json_text(raw),
+                      extract_json_block(raw, "[", "]"),
+                      extract_json_block(raw, "{", "}")):
+        if not candidate:
+            continue
+        try:
+            return json.loads(candidate)
+        except Exception:
+            pass
+
+    # ۲) با حذف کاماهای اضافه و تعمیر دستی
+    candidate = clean_json_text(raw)
+    # اگر آرایه بود و انتهایش ناقص بود، بستنش
+    if "[" in candidate and "]" not in candidate:
+        candidate += "]"
+    if "{" in candidate and "}" not in candidate:
+        candidate += "}"
+    # آخرین تلاش با ast (گاهی مدل از تک‌کوتیشن استفاده می‌کند)
+    try:
+        return ast.literal_eval(candidate)
+    except Exception:
+        pass
+
+    raise ValueError("خروجی هوش مصنوعی JSON معتبر نبود")
+
 # ---------------- هوش مصنوعی ----------------
 
-def call_groq(prompt: str) -> str:
+def call_groq(prompt: str, json_mode: bool = False) -> str:
     if not GROQ_KEY:
         raise Exception("GROQ_API_KEY تنظیم نشده")
     url = "https://api.groq.com/openai/v1/chat/completions"
@@ -209,9 +257,11 @@ def call_groq(prompt: str) -> str:
                     {"role": "system", "content": "تو یک دستیار آموزشی دقیق هستی. فقط خروجی خواسته شده را بده."},
                     {"role": "user", "content": prompt},
                 ],
-                "temperature": 0.4,
+                "temperature": 0.2,
                 "max_tokens": 1500,
             }
+            if json_mode:
+                payload["response_format"] = {"type": "json_object"}
             r = requests.post(url, headers=headers, json=payload, timeout=60)
             if r.status_code == 200:
                 data = r.json()
@@ -224,14 +274,17 @@ def call_groq(prompt: str) -> str:
             print("Groq exception:", e)
     raise Exception("Groq هم جواب نداد")
 
-def call_gemini_once(prompt: str) -> str:
+def call_gemini_once(prompt: str, json_mode: bool = False) -> str:
     last_err = None
     for model_name in MODEL_CANDIDATES:
         try:
             m = genai.GenerativeModel(model_name)
+            gen_cfg = {"temperature": 0.2, "max_output_tokens": 1200}
+            if json_mode:
+                gen_cfg["response_mime_type"] = "application/json"
             resp = m.generate_content(
                 prompt,
-                generation_config={"temperature": 0.4, "max_output_tokens": 1200},
+                generation_config=gen_cfg,
                 request_options={"timeout": 45},
             )
             txt = (resp.text or "").strip()
@@ -242,7 +295,7 @@ def call_gemini_once(prompt: str) -> str:
             print("Gemini error:", model_name, str(e)[:150])
     raise last_err if last_err else Exception("Gemini جواب نداد")
 
-def call_ai(prompt: str) -> str:
+def call_ai(prompt: str, json_mode: bool = False) -> str:
     global LAST_AI_CALL
     cache_key = str(hash(prompt))
     if cache_key in AI_CACHE:
@@ -255,23 +308,14 @@ def call_ai(prompt: str) -> str:
     LAST_AI_CALL = time.time()
 
     try:
-        txt = call_gemini_once(prompt)
+        txt = call_gemini_once(prompt, json_mode=json_mode)
         AI_CACHE[cache_key] = txt
         return txt
     except Exception as e:
         print("Gemini failed, switching to Groq...", str(e)[:150])
-        txt = call_groq(prompt)
+        txt = call_groq(prompt, json_mode=json_mode)
         AI_CACHE[cache_key] = txt
         return txt
-
-def extract_json_obj(raw: str):
-    raw = raw.strip()
-    raw = re.sub(r"^```(?:json)?|```$", "", raw, flags=re.MULTILINE).strip()
-    start = raw.find("{")
-    end = raw.rfind("}")
-    if start != -1 and end != -1 and end > start:
-        raw = raw[start:end+1]
-    return json.loads(raw)
 
 def generate_questions(grade, book_title, chapter_title, chapter_text, n):
     snippet = chapter_text[:5000]
@@ -281,38 +325,48 @@ def generate_questions(grade, book_title, chapter_title, chapter_text, n):
 - مناسب دانش‌آموز {GRADE_NAMES.get(grade, str(grade))} باشد.
 - دقیقاً ۴ گزینه بده، کوتاه و بدون شماره‌گذاری.
 - فقط یک گزینه درست باشد.
-- خروجی فقط JSON معتبر، بدون ``` و توضیح اضافه:
+- خروجی فقط یک آرایه JSON معتبر باشد، بدون ``` و بدون توضیح اضافه، و بین همه‌ی آیتم‌ها کاما بگذار:
 [{{"q":"متن سوال","options":["گزینه ۱","گزینه ۲","گزینه ۳","گزینه ۴"],"answer":0,"explain":"توضیح کوتاه"}}]
 متن:
 {snippet}
 """
-    raw = call_ai(prompt)
-    raw = re.sub(r"^```(?:json)?|```$", "", raw, flags=re.MULTILINE).strip()
-    m = re.search(r"\[.*\]", raw, re.S)
-    if m:
-        raw = m.group(0)
-    data = json.loads(raw)
-    valid = []
-    for q in data:
-        opts = q.get("options")
-        if (
-            isinstance(q.get("q"), str) and q["q"].strip()
-            and isinstance(opts, list) and len(opts) == 4
-            and all(isinstance(o, str) and o.strip() for o in opts)
-            and isinstance(q.get("answer"), int)
-            and 0 <= q["answer"] < 4
-        ):
-            q["options"] = [re.sub(r"^\s*(?:[الفبجد۱-۴1-4]\s*[\)\-\.])\s*", "", o.strip()) for o in opts]
-            q.setdefault("explain", "")
-            valid.append(q)
-    return valid[:n]
+    last_err = None
+    for attempt in range(2):
+        raw = call_ai(prompt, json_mode=True)
+        try:
+            data = parse_json_safe(raw)
+            if isinstance(data, dict):
+                data = data.get("questions") or data.get("items") or []
+            if not isinstance(data, list):
+                raise ValueError("لیست سوال‌ها پیدا نشد")
+            valid = []
+            for q in data:
+                opts = q.get("options")
+                if (
+                    isinstance(q.get("q"), str) and q["q"].strip()
+                    and isinstance(opts, list) and len(opts) == 4
+                    and all(isinstance(o, str) and o.strip() for o in opts)
+                    and isinstance(q.get("answer"), int)
+                    and 0 <= q["answer"] < 4
+                ):
+                    q["options"] = [re.sub(r"^\s*(?:[الفبجد۱-۴1-4]\s*[\)\-\.])\s*", "", o.strip()) for o in opts]
+                    q.setdefault("explain", "")
+                    valid.append(q)
+            if valid:
+                return valid[:n]
+        except Exception as e:
+            last_err = e
+            print("Question JSON error (attempt", attempt + 1, "):", e)
+    if last_err:
+        raise last_err
+    return []
 
 def generate_summary_data(grade, book_title, title, text):
     snippet = text[:4500]
     prompt = f"""تو یک معلم {GRADE_NAMES.get(grade, str(grade))} هستی.
 از متن زیر (کتاب «{book_title}»، بخش «{title}») یک خلاصه کوتاه، ۵ نکته کلیدی و ۳ سوال خودآزمایی با جواب بساز.
 فارسی روان و ساده، مناسب دانش‌آموز {GRADE_NAMES.get(grade, str(grade))}.
-خروجی فقط JSON معتبر باشد، بدون ``` و توضیح اضافه، دقیقاً به این شکل:
+خروجی فقط یک شیء JSON معتبر باشد، بدون ``` و بدون توضیح اضافه:
 {{
   "summary": "متن خلاصه کوتاه...",
   "key_points": ["نکته ۱", "نکته ۲", "نکته ۳", "نکته ۴", "نکته ۵"],
@@ -325,9 +379,11 @@ def generate_summary_data(grade, book_title, title, text):
 متن:
 {snippet}
 """
-    raw = call_ai(prompt)
+    raw = call_ai(prompt, json_mode=True)
     try:
-        data = extract_json_obj(raw)
+        data = parse_json_safe(raw)
+        if not isinstance(data, dict):
+            raise ValueError("ساختار خلاصه نامعتبر است")
         return {
             "summary": str(data.get("summary", "")).strip(),
             "key_points": [str(x).strip() for x in data.get("key_points", [])][:7],
@@ -340,7 +396,7 @@ def generate_summary_data(grade, book_title, title, text):
     except Exception as e:
         print("Summary JSON parse error:", e)
         return {
-            "summary": raw[:800],
+            "summary": clean_json_text(raw)[:800],
             "key_points": [],
             "self_test": [],
         }
@@ -923,7 +979,7 @@ async def menu_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "• 🔢 محتوای یک صفحه خاص: شماره صفحه PDF را وارد کنید.\n"
         "• 🏠 منوی اصلی: ریست و بازگشت به همین منو.\n"
         "• /start: ریست کامل.\n\n"
-        "برای خلاصه هر فصل یا صفحه، گزینه «📝 خلاصه و نکات کلیدی» را بزنید تا فایل HTML تعاملی ارسال شود."
+        "برای خلاصه هر فصل یا صفحه، گزینه «📝 خلاصه HTML تعاملی» را بزنید تا فایل HTML ارسال شود."
     )
     await update.message.reply_text(txt, reply_markup=main_menu_keyboard(update.effective_user.id))
 
@@ -1134,12 +1190,10 @@ async def send_summary_html(update: Update, ctx: ContextTypes.DEFAULT_TYPE, grad
         await update.effective_chat.send_message(f"خطا در خلاصه: {str(e)[:120]}")
         return
 
-    # متن خلاصه در چت
     summary_txt = data.get("summary", "").strip()
     if summary_txt:
         await update.effective_chat.send_message(f"📝 خلاصه «{title}»:\n\n{summary_txt[:3500]}")
 
-    # ساخت و ارسال فایل HTML
     safe_name = re.sub(r"[^\w\u0600-\u06FF]+", "_", title)[:40]
     html_out = f"cache/summary_{update.effective_chat.id}_{safe_name}.html"
     try:

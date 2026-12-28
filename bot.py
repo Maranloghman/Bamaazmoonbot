@@ -18,7 +18,14 @@ from reportlab.lib.colors import HexColor, white
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import ApplicationBuilder, CommandHandler, CallbackQueryHandler, ContextTypes
+from telegram.ext import (
+    ApplicationBuilder,
+    CommandHandler,
+    CallbackQueryHandler,
+    MessageHandler,
+    filters,
+    ContextTypes,
+)
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
@@ -68,7 +75,6 @@ PDF_CACHE = {}
 CHAPTER_CACHE = {}
 FONTS_REGISTERED = False
 
-# تنظیمات قابل تغییر توسط ادمین در طول اجرا
 RUNTIME_SETTINGS = {
     "school_name": "آموزشگاه",
 }
@@ -136,8 +142,6 @@ def fa(text):
         return get_display(arabic_reshaper.reshape(s))
     except Exception:
         return s
-
-# ---------------- کش ----------------
 
 def load_books_index():
     global BOOKS_INDEX
@@ -370,8 +374,6 @@ def generate_questions(grade, book_title, chapter_title, chapter_text, n):
             valid.append(q)
     return valid[:n]
 
-# ---------------- PDF ----------------
-
 class DesignedCanvas(canvas.Canvas):
     def __init__(self, *args, footer_subject="", **kwargs):
         canvas.Canvas.__init__(self, *args, **kwargs)
@@ -519,7 +521,7 @@ def draw_question_block(c, y, idx, q_text, options):
     if two_col_mode:
         bx_r = right_x - 6 - col_w
         bx_l = left_x + 6
-        for row_idx, row_opts in enumerate(([0, 1], [2, 3])):
+        for row_opts in ([0, 1], [2, 3]):
             row_h = max(len(opt_lines_list[row_opts[0]]), len(opt_lines_list[row_opts[1]])) * 14 + 12
             row_y = ty - row_h
             for col_i, opt_i in enumerate(row_opts):
@@ -676,8 +678,6 @@ def create_quiz_pdf(out_path, grade_label, subject_label, chapter_title, questio
     c.save()
     return out_path
 
-# ---------------- منو و مدیریت ----------------
-
 async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     kb = [[InlineKeyboardButton("ورود به ربات طراحی سوال هوشمند", callback_data="enter")]]
     if is_admin(update.effective_user.id):
@@ -738,7 +738,7 @@ async def on_subject(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         book_id = await asyncio.to_thread(find_book_id, grade, subj_key)
         if not book_id:
             kb = [[InlineKeyboardButton("🔙 بازگشت", callback_data=f"grade:{grade}")]]
-            await q.edit_message_text(f"کتاب پیدا نشد.", reply_markup=InlineKeyboardMarkup(kb))
+            await q.edit_message_text("کتاب پیدا نشد.", reply_markup=InlineKeyboardMarkup(kb))
             return
         chapters = await asyncio.to_thread(get_chapters_for_book, book_id)
     except Exception as e:
@@ -814,8 +814,6 @@ async def on_count(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             caption=f"📚 {SUBJECTS[subj_key]['label']} - {GRADE_NAMES[grade]}\n📖 {ch['title']}\n❓ {len(qs)} سوال"
         )
 
-# ---------------- پنل ادمین ----------------
-
 async def admin_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
         await update.message.reply_text("⛔ این دستور فقط برای مدیر است.")
@@ -872,9 +870,8 @@ async def admin_panel_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     elif q.data == "admin_cache":
         if not GH_TOKEN:
             await q.edit_message_text(
-                "برای فعال شدن این دکمه باید در گیت‌هاب یک Secret به نام GH_TOKEN بسازید "
-                "و به آن دسترسی Actions بدهید. در غیر این صورت از تب Actions گیت‌هاب، "
-                "ورک‌فلو Build Textbook Cache را دستی اجرا کنید.",
+                "برای فعال شدن این دکمه باید در گیت‌هاب یک Secret به نام GH_TOKEN بسازید. "
+                "در غیر این صورت از تب Actions گیت‌هاب، ورک‌فلو Build Textbook Cache را دستی اجرا کنید.",
                 reply_markup=InlineKeyboardMarkup(kb_back)
             )
             return
@@ -884,8 +881,7 @@ async def admin_panel_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         txt = (
             "راهنمای مدیر:\n"
             "1) /admin یا دکمه پنل مدیریت\n"
-            "2) تغییر نام آموزشگاه: برای PDF فعلی استفاده می‌شود "
-            "(تا وقتی ربات روشن است نگه داشته می‌شود).\n"
+            "2) تغییر نام آموزشگاه: برای PDF فعلی استفاده می‌شود.\n"
             "3) به‌روزرسانی کش: نیاز به Secret GH_TOKEN دارد.\n"
             "4) آیدی شما: " + str(q.from_user.id)
         )
@@ -900,7 +896,7 @@ def trigger_github_cache_workflow():
         }
         r = requests.post(url, headers=headers, json={"ref": "main"}, timeout=30)
         if r.status_code == 204:
-            return True, "درخواست به‌روزرسانی کش به گیت‌هاب ارسال شد. چند دقیقه بعد دوباره امتحان کنید."
+            return True, "درخواست به‌روزرسانی کش ارسال شد."
         return False, f"خطا ({r.status_code}): {r.text[:200]}"
     except Exception as e:
         return False, f"خطا: {e}"
@@ -928,7 +924,7 @@ def main():
     app.add_handler(CallbackQueryHandler(on_chapter, pattern=r"^ch:"))
     app.add_handler(CallbackQueryHandler(on_count, pattern=r"^q:"))
     app.add_handler(CallbackQueryHandler(admin_panel_cb, pattern=r"^admin_"))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMANDS, on_text))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.run_polling()
 
 if __name__ == "__main__":

@@ -9,8 +9,6 @@ import fitz
 import google.generativeai as genai
 import arabic_reshaper
 from bidi.algorithm import get_display
-from bs4 import BeautifulSoup
-from urllib.parse import urljoin, quote
 from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.colors import HexColor, white
@@ -42,13 +40,6 @@ genai.configure(api_key=GEMINI_KEY)
 MODEL_NAME = os.environ.get("GEMINI_MODEL") or "gemini-3.8-flash"
 model = genai.GenerativeModel(MODEL_NAME)
 
-BASE = "http://www.chap.sch.ir"
-PRIMARY_URL = BASE + quote("/category/دوره/دوره-آموزش-ابتدایی")
-
-HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 "
-                  "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
-}
 os.makedirs("cache", exist_ok=True)
 
 GRADE_NAMES = {4: "پایه چهارم دبستان", 5: "پایه پنجم دبستان", 6: "پایه ششم دبستان"}
@@ -64,6 +55,7 @@ BOOKS_INDEX = None
 CHAPTERS_PRECOMPUTED = None
 FONTS_REGISTERED = False
 RUNTIME_SETTINGS = {"school_name": "آموزشگاه"}
+LAST_AI_CALL = 0.0
 
 FONT_REG = "cache/Vazirmatn-Regular.ttf"
 FONT_BOLD = "cache/Vazirmatn-Bold.ttf"
@@ -182,9 +174,16 @@ def get_book_data(book_id):
         "pages": data.get("pages", []),
     }
 
-# ---------------- فراخوانی مطمئن هوش مصنوعی ----------------
+# ---------------- هوش مصنوعی ----------------
 
 def call_gemini(prompt: str, max_retries: int = 2) -> str:
+    global LAST_AI_CALL
+    now = time.time()
+    # حداقل ۶ ثانیه فاصله بین درخواست‌ها تا به سقف ۵ در دقیقه نخوریم
+    if now - LAST_AI_CALL < 6:
+        time.sleep(6 - (now - LAST_AI_CALL))
+    LAST_AI_CALL = time.time()
+
     last_err = None
     for attempt in range(max_retries):
         try:
@@ -198,7 +197,7 @@ def call_gemini(prompt: str, max_retries: int = 2) -> str:
             err = str(e)
             last_err = e
             if any(k in err for k in ("429", "504", "Deadline", "503", "500", "timeout", "Timeout")):
-                sleep_s = 15 if "429" in err else 5
+                sleep_s = 15 if "429" in err else 4
                 time.sleep(sleep_s)
                 continue
             raise e
@@ -249,7 +248,7 @@ def generate_summary(grade, book_title, title, text):
 """
     return call_gemini(prompt)
 
-# ---------------- ابزارهای طراحی PDF ----------------
+# ---------------- PDF ----------------
 
 class DesignedCanvas(canvas.Canvas):
     def __init__(self, *args, footer_subject="", **kwargs):
@@ -555,11 +554,10 @@ def create_quiz_pdf(out_path, grade_label, subject_label, chapter_title, questio
     c.save()
     return out_path
 
-# ---------------- منوها و هندلرها ----------------
+# ---------------- منوها ----------------
 
 async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    ctx.user_data.pop("awaiting_page", None)
-    ctx.user_data.pop("awaiting_school", None)
+    ctx.user_data.clear()
     kb_inline = [[InlineKeyboardButton("ورود به ربات طراحی سوال هوشمند", callback_data="enter")]]
     await update.message.reply_text(
         "🌟 به ربات طراحی سوال هوشمند خوش آمدید\n\n"
@@ -572,16 +570,14 @@ async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 async def menu_home(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    ctx.user_data.pop("awaiting_page", None)
-    ctx.user_data.pop("awaiting_school", None)
-    kb_inline = [[InlineKeyboardButton("ورود به ربات طراحی سوال هوشمند", callback_data="enter")]]
+    ctx.user_data.clear()
     await update.message.reply_text(
-        "🏠 منوی اصلی\nلطفاً یکی از گزینه‌های پایین صفحه را انتخاب کنید یا روی دکمه زیر بزنید:",
-        reply_markup=InlineKeyboardMarkup(kb_inline)
+        "🏠 منوی اصلی\nاز دکمه‌های پایین صفحه یکی را انتخاب کنید:",
+        reply_markup=main_menu_keyboard(update.effective_user.id)
     )
 
 async def menu_books(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    ctx.user_data.pop("awaiting_page", None)
+    ctx.user_data.clear()
     kb = [
         [
             InlineKeyboardButton("پایه چهارم دبستان", callback_data="grade:4"),
@@ -595,7 +591,7 @@ async def menu_books(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 async def menu_page(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    ctx.user_data.pop("awaiting_page", None)
+    ctx.user_data.clear()
     kb = [
         [
             InlineKeyboardButton("پایه چهارم", callback_data="pgstart:4"),
@@ -609,11 +605,12 @@ async def menu_page(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 async def menu_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    ctx.user_data.clear()
     txt = (
         "ℹ️ راهنمای ربات:\n"
         "• 📚 انتخاب کتاب و فصل: پایه، درس و فصل را انتخاب و آزمون تعاملی یا PDF بسازید.\n"
-        "• 🔢 محتوای یک صفحه خاص: شماره صفحه PDF را وارد کنید تا برای همان صفحه سوال یا خلاصه بسازد.\n"
-        "• 🏠 منوی اصلی: بازگشت به همین منو.\n"
+        "• 🔢 محتوای یک صفحه خاص: شماره صفحه PDF را وارد کنید.\n"
+        "• 🏠 منوی اصلی: ریست و بازگشت به همین منو.\n"
         "• /start: ریست کامل.\n\n"
         "نکته: سهمیه رایگان هوش مصنوعی ۵ درخواست در دقیقه است؛ اگر پیام شلوغی دیدید ۲۰-۳۰ ثانیه صبر کنید."
     )
@@ -746,8 +743,8 @@ async def start_interactive_chapter(update: Update, ctx: ContextTypes.DEFAULT_TY
     ch = data["chapters"][idx]
     try:
         qs = await asyncio.to_thread(generate_questions, grade, SUBJECTS[subj_key]["label"], ch["title"], ch["text"], 5)
-    except Exception as e:
-        await q.edit_message_text("⏳ سرور هوش مصنوعی موقتاً شلوغ است. لطفاً حدود ۳۰ ثانیه صبر کنید و از منوی پایین دوباره امتحان کنید.")
+    except Exception:
+        await q.edit_message_text("⏳ سرور هوش مصنوعی موقتاً شلوغ است. لطفاً حدود ۳۰ ثانیه صبر کنید و دوباره تلاش کنید.")
         return
     if not qs:
         await q.edit_message_text("سوالی ساخته نشد.")
@@ -815,8 +812,6 @@ async def on_iq_next(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return
     sess["idx"] = next_idx
     await send_iq_question(update, ctx)
-
-# ---------------- خلاصه ----------------
 
 async def on_summary_chapter(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -892,7 +887,7 @@ async def on_page_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return
     page_text = pages[page_num - 1]
     if len(page_text) < 80:
-        await update.message.reply_text("این صفحه متن کافی ندارد (احتمالاً عکس یا جلد است). صفحه دیگری امتحان کنید.")
+        await update.message.reply_text("این صفحه متن کافی ندارد. صفحه دیگری امتحان کنید.")
         return
     ctx.user_data["page_info"] = {
         "page": page_num,
@@ -1043,14 +1038,38 @@ def trigger_github_cache_workflow():
     except Exception as e:
         return False, f"خطا: {e}"
 
+# ---------------- مسیریاب متن (بدون وابستگی به شکلک) ----------------
+
 async def on_text_general(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    text = (update.message.text or "").strip()
+
+    # ۱) دکمه‌های منوی پایین صفحه (تشخیص با جستجوی متنی)
+    if "منوی اصلی" in text:
+        await menu_home(update, ctx)
+        return
+    if "انتخاب کتاب" in text:
+        await menu_books(update, ctx)
+        return
+    if "صفحه خاص" in text:
+        await menu_page(update, ctx)
+        return
+    if "راهنما" in text:
+        await menu_help(update, ctx)
+        return
+    if "پنل مدیریت" in text:
+        await admin_cmd(update, ctx)
+        return
+
+    # ۲) منتظر شماره صفحه
     if ctx.user_data.get("awaiting_page"):
         await on_page_text(update, ctx)
         return
+
+    # ۳) منتظر نام آموزشگاه
     if ctx.user_data.get("awaiting_school"):
         if not is_admin(update.effective_user.id):
             return
-        new_name = update.message.text.strip()[:60]
+        new_name = text[:60]
         if new_name:
             RUNTIME_SETTINGS["school_name"] = new_name
             await update.message.reply_text(f"✅ نام آموزشگاه به «{new_name}» تغییر یافت.")
@@ -1058,6 +1077,7 @@ async def on_text_general(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("نام نامعتبر است.")
         ctx.user_data["awaiting_school"] = False
         return
+
     await update.message.reply_text(
         "لطفاً از دکمه‌های منوی پایین صفحه استفاده کنید یا /start را بزنید.",
         reply_markup=main_menu_keyboard(update.effective_user.id)
@@ -1077,12 +1097,6 @@ def main():
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("admin", admin_cmd))
-
-    app.add_handler(MessageHandler(filters.Regex(r"^🏠 منوی اصلی$"), menu_home))
-    app.add_handler(MessageHandler(filters.Regex(r"^📚 انتخاب کتاب و فصل$"), menu_books))
-    app.add_handler(MessageHandler(filters.Regex(r"^🔢 محتوای یک صفحه خاص$"), menu_page))
-    app.add_handler(MessageHandler(filters.Regex(r"^ℹ️ راهنما$"), menu_help))
-    app.add_handler(MessageHandler(filters.Regex(r"^🛠 پنل مدیریت$"), admin_cmd))
 
     app.add_handler(CallbackQueryHandler(show_home, pattern=r"^home$"))
     app.add_handler(CallbackQueryHandler(on_enter, pattern=r"^enter$"))

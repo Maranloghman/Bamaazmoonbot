@@ -174,6 +174,24 @@ def get_book_data(book_id):
         "pages": data.get("pages", []),
     }
 
+# ---------------- فراخوانی مطمئن هوش مصنوعی ----------------
+
+def call_gemini(prompt: str, max_retries: int = 3) -> str:
+    last_err = None
+    for attempt in range(max_retries):
+        try:
+            resp = model.generate_content(prompt, request_options={"timeout": 90})
+            return resp.text.strip()
+        except Exception as e:
+            err = str(e)
+            last_err = e
+            if any(k in err for k in ("429", "504", "Deadline", "503", "500", "timeout", "Timeout")):
+                sleep_s = 20 if "429" in err else 6
+                time.sleep(sleep_s)
+                continue
+            raise e
+    raise last_err
+
 def generate_questions(grade, book_title, chapter_title, chapter_text, n):
     snippet = chapter_text[:12000]
     prompt = f"""تو یک معلم {GRADE_NAMES.get(grade, str(grade))} هستی.
@@ -187,17 +205,7 @@ def generate_questions(grade, book_title, chapter_title, chapter_text, n):
 متن:
 {snippet}
 """
-    raw = ""
-    for attempt in range(2):
-        try:
-            resp = model.generate_content(prompt)
-            raw = resp.text.strip()
-            break
-        except Exception as e:
-            if "429" in str(e) and attempt == 0:
-                time.sleep(30)
-                continue
-            raise e
+    raw = call_gemini(prompt)
     raw = re.sub(r"^```(?:json)?|```$", "", raw, flags=re.MULTILINE).strip()
     m = re.search(r"\[.*\]", raw, re.S)
     if m:
@@ -219,7 +227,7 @@ def generate_questions(grade, book_title, chapter_title, chapter_text, n):
     return valid[:n]
 
 def generate_summary(grade, book_title, title, text):
-    snippet = text[:10000]
+    snippet = text[:9000]
     prompt = f"""تو یک معلم {GRADE_NAMES.get(grade, str(grade))} هستی.
 از متن زیر (کتاب «{book_title}»، بخش «{title}») یک خلاصه کوتاه و ۵ نکته کلیدی برای دانش‌آموز بنویس.
 در انتها ۳ سوال کوتاه برای خودآزمایی با جواب مخفی بگذار.
@@ -227,17 +235,9 @@ def generate_summary(grade, book_title, title, text):
 متن:
 {snippet}
 """
-    for attempt in range(2):
-        try:
-            resp = model.generate_content(prompt)
-            return resp.text.strip()
-        except Exception as e:
-            if "429" in str(e) and attempt == 0:
-                time.sleep(30)
-                continue
-            raise e
+    return call_gemini(prompt)
 
-# ---------------- PDF ----------------
+# ---------------- ابزارهای طراحی PDF ----------------
 
 class DesignedCanvas(canvas.Canvas):
     def __init__(self, *args, footer_subject="", **kwargs):
@@ -543,7 +543,7 @@ def create_quiz_pdf(out_path, grade_label, subject_label, chapter_title, questio
     c.save()
     return out_path
 
-# ---------------- تعاملی و منو ----------------
+# ---------------- منوها ----------------
 
 async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     kb = [[InlineKeyboardButton("ورود به ربات طراحی سوال هوشمند", callback_data="enter")]]
@@ -605,7 +605,7 @@ async def on_subject(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         book_id = await asyncio.to_thread(find_book_id, grade, subj_key)
         if not book_id:
             kb = [[InlineKeyboardButton("🔙 بازگشت", callback_data=f"grade:{grade}")]]
-            await q.edit_message_text("کتاب در کش پیدا نشد. ابتدا Build Textbook Cache را اجرا کنید.", reply_markup=InlineKeyboardMarkup(kb))
+            await q.edit_message_text("کتاب در کش پیدا نشد.", reply_markup=InlineKeyboardMarkup(kb))
             return
         data = await asyncio.to_thread(get_book_data, book_id)
         chapters = data["chapters"]
@@ -615,13 +615,13 @@ async def on_subject(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return
     if not chapters:
         kb = [[InlineKeyboardButton("🔙 بازگشت", callback_data=f"grade:{grade}")]]
-        await q.edit_message_text("فصلی پیدا نشد. کش را دوباره بسازید.", reply_markup=InlineKeyboardMarkup(kb))
+        await q.edit_message_text("فصلی پیدا نشد.", reply_markup=InlineKeyboardMarkup(kb))
         return
     kb = [[InlineKeyboardButton(ch["title"], callback_data=f"ch:{subj_key}:{grade}:{i}")] for i, ch in enumerate(chapters)]
     kb.append([InlineKeyboardButton("🔢 محتوای تعاملی یک صفحه خاص", callback_data=f"pg:{subj_key}:{grade}")])
     kb.append([InlineKeyboardButton("🔙 بازگشت به درس‌ها", callback_data=f"grade:{grade}")])
     await q.edit_message_text(
-        f"کتاب {subj_label} {GRADE_NAMES[grade]}\nفصل مورد نظر را انتخاب کنید یا صفحه خاص بزنید:",
+        f"کتاب {subj_label} {GRADE_NAMES[grade]}\nفصل مورد نظر را انتخاب کنید:",
         reply_markup=InlineKeyboardMarkup(kb)
     )
 
@@ -635,7 +635,7 @@ async def on_chapter(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("🎮 آزمون تعاملی (در تلگرام)", callback_data=f"iqc:{subj_key}:{grade}:{idx}")],
         [InlineKeyboardButton("📄 ساخت دفترچه PDF", callback_data=f"pdfm:{subj_key}:{grade}:{idx}")],
         [InlineKeyboardButton("📝 خلاصه و نکات کلیدی", callback_data=f"sumc:{subj_key}:{grade}:{idx}")],
-        [InlineKeyboardButton("🔙 بازگشت به فصل‌ها", callback_data=f"subj:{subj_key}:{grade}")],
+        [InlineKeyboardButton("🔙 بازگشت", callback_data=f"subj:{subj_key}:{grade}")],
     ]
     await q.edit_message_text("چه نوع محتوایی می‌خواهید؟", reply_markup=InlineKeyboardMarkup(kb))
 
@@ -688,7 +688,10 @@ async def start_interactive_chapter(update: Update, ctx: ContextTypes.DEFAULT_TY
         ch = data["chapters"][idx]
         qs = await asyncio.to_thread(generate_questions, grade, SUBJECTS[subj_key]["label"], ch["title"], ch["text"], 5)
     except Exception as e:
-        await q.edit_message_text(f"خطا: {e}")
+        if any(k in str(e) for k in ("504", "Deadline", "429")):
+            await q.edit_message_text("⏳ سرور هوش مصنوعی موقتاً شلوغ است. لطفاً کمی بعد دوباره تلاش کنید.")
+        else:
+            await q.edit_message_text(f"خطا: {e}")
         return
     if not qs:
         await q.edit_message_text("سوالی ساخته نشد.")
@@ -705,9 +708,7 @@ async def send_iq_question(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if idx >= len(qs):
         score = sess["score"]
         total = len(qs)
-        await update.effective_chat.send_message(
-            f"🎉 پایان آزمون!\nامتیاز شما: {score} از {total}"
-        )
+        await update.effective_chat.send_message(f"🎉 پایان آزمون!\nامتیاز شما: {score} از {total}")
         ctx.user_data.pop("iq", None)
         return
     q = qs[idx]
@@ -767,14 +768,17 @@ async def on_summary_chapter(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     _, subj_key, grade_str, idx_str = q.data.split(":")
     grade = int(grade_str)
     idx = int(idx_str)
-    await q.edit_message_text("در حال آماده‌سازی خلاصه و نکات کلیدی... ⏳")
+    await q.edit_message_text("در حال آماده‌سازی خلاصه... ⏳")
     try:
         book_id = await asyncio.to_thread(find_book_id, grade, subj_key)
         data = await asyncio.to_thread(get_book_data, book_id)
         ch = data["chapters"][idx]
         summary = await asyncio.to_thread(generate_summary, grade, SUBJECTS[subj_key]["label"], ch["title"], ch["text"])
     except Exception as e:
-        await q.edit_message_text(f"خطا: {e}")
+        if any(k in str(e) for k in ("504", "Deadline", "429")):
+            await q.edit_message_text("⏳ سرور هوش مصنوعی موقتاً شلوغ است. لطفاً کمی بعد دوباره تلاش کنید.")
+        else:
+            await q.edit_message_text(f"خطا: {e}")
         return
     await q.edit_message_text(f"📝 خلاصه «{ch['title']}»:")
     await update.effective_chat.send_message(summary[:4000])
@@ -789,56 +793,54 @@ async def on_page_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ctx.user_data["awaiting_page"] = {"subj_key": subj_key, "grade": grade}
     kb = [[InlineKeyboardButton("🔙 بازگشت", callback_data=f"subj:{subj_key}:{grade}")]]
     await q.edit_message_text(
-        "شماره صفحه فایل PDF را بفرستید (مثلاً ۲۵).\nتوجه: شماره از ابتدای فایل PDF شمرده می‌شود.",
+        "شماره صفحه فایل PDF را بفرستید (مثلاً ۲۵).\nشماره از ابتدای فایل PDF شمرده می‌شود.",
         reply_markup=InlineKeyboardMarkup(kb)
     )
 
 def normalize_digits(s):
     return s.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
 
-async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    if ctx.user_data.get("awaiting_page"):
-        info = ctx.user_data["awaiting_page"]
-        txt = normalize_digits(update.message.text.strip())
-        if not txt.isdigit():
-            await update.message.reply_text("لطفاً فقط شماره صفحه را به عدد بفرستید.")
-            return
-        page_num = int(txt)
-        subj_key = info["subj_key"]
-        grade = info["grade"]
-        ctx.user_data["awaiting_page"] = None
-        book_id = await asyncio.to_thread(find_book_id, grade, subj_key)
-        if not book_id:
-            await update.message.reply_text("کتاب پیدا نشد.")
-            return
-        data = await asyncio.to_thread(get_book_data, book_id)
-        pages = data.get("pages", [])
-        if not pages:
-            await update.message.reply_text("اطلاعات صفحه‌ها در کش نیست. کش را دوباره بسازید.")
-            return
-        if page_num < 1 or page_num > len(pages):
-            await update.message.reply_text(f"شماره صفحه باید بین ۱ و {len(pages)} باشد.")
-            return
-        page_text = pages[page_num - 1]
-        if len(page_text) < 80:
-            await update.message.reply_text("این صفحه متن کافی ندارد (احتمالاً عکس یا جلد است). صفحه دیگری امتحان کنید.")
-            return
-        ctx.user_data["page_info"] = {
-            "page": page_num,
-            "text": page_text,
-            "subj_key": subj_key,
-            "grade": grade,
-            "label": f"صفحه {page_num}",
-        }
-        kb = [
-            [InlineKeyboardButton("🎮 آزمون تعاملی این صفحه", callback_data="pga")],
-            [InlineKeyboardButton("📝 خلاصه این صفحه", callback_data="pgs")],
-        ]
-        await update.message.reply_text(
-            f"صفحه {page_num} انتخاب شد. چه محتوای تعاملی بسازیم؟",
-            reply_markup=InlineKeyboardMarkup(kb)
-        )
+async def on_page_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    info = ctx.user_data["awaiting_page"]
+    txt = normalize_digits(update.message.text.strip())
+    if not txt.isdigit():
+        await update.message.reply_text("لطفاً فقط شماره صفحه را به عدد بفرستید.")
         return
+    page_num = int(txt)
+    subj_key = info["subj_key"]
+    grade = info["grade"]
+    ctx.user_data["awaiting_page"] = None
+    book_id = await asyncio.to_thread(find_book_id, grade, subj_key)
+    if not book_id:
+        await update.message.reply_text("کتاب پیدا نشد.")
+        return
+    data = await asyncio.to_thread(get_book_data, book_id)
+    pages = data.get("pages", [])
+    if not pages:
+        await update.message.reply_text("اطلاعات صفحه‌ها در کش نیست. کش را دوباره بسازید.")
+        return
+    if page_num < 1 or page_num > len(pages):
+        await update.message.reply_text(f"شماره صفحه باید بین ۱ و {len(pages)} باشد.")
+        return
+    page_text = pages[page_num - 1]
+    if len(page_text) < 80:
+        await update.message.reply_text("این صفحه متن کافی ندارد (احتمالاً عکس یا جلد است). صفحه دیگری امتحان کنید.")
+        return
+    ctx.user_data["page_info"] = {
+        "page": page_num,
+        "text": page_text,
+        "subj_key": subj_key,
+        "grade": grade,
+        "label": f"صفحه {page_num}",
+    }
+    kb = [
+        [InlineKeyboardButton("🎮 آزمون تعاملی این صفحه (۳ سوال)", callback_data="pga")],
+        [InlineKeyboardButton("📝 خلاصه این صفحه", callback_data="pgs")],
+    ]
+    await update.message.reply_text(
+        f"صفحه {page_num} انتخاب شد. چه محتوای تعاملی بسازیم؟",
+        reply_markup=InlineKeyboardMarkup(kb)
+    )
 
 async def on_page_action(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -852,9 +854,12 @@ async def on_page_action(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if q.data == "pga":
         await q.edit_message_text("در حال ساخت آزمون تعاملی برای این صفحه... ⏳")
         try:
-            qs = await asyncio.to_thread(generate_questions, grade, SUBJECTS[subj_key]["label"], info["label"], info["text"], 5)
+            qs = await asyncio.to_thread(generate_questions, grade, SUBJECTS[subj_key]["label"], info["label"], info["text"], 3)
         except Exception as e:
-            await q.edit_message_text(f"خطا: {e}")
+            if any(k in str(e) for k in ("504", "Deadline", "429")):
+                await q.edit_message_text("⏳ سرور هوش مصنوعی موقتاً شلوغ است. لطفاً چند لحظه بعد دوباره تلاش کنید.")
+            else:
+                await q.edit_message_text(f"خطا: {e}")
             return
         if not qs:
             await q.edit_message_text("سوالی ساخته نشد.")
@@ -866,7 +871,10 @@ async def on_page_action(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         try:
             summary = await asyncio.to_thread(generate_summary, grade, SUBJECTS[subj_key]["label"], info["label"], info["text"])
         except Exception as e:
-            await q.edit_message_text(f"خطا: {e}")
+            if any(k in str(e) for k in ("504", "Deadline", "429")):
+                await q.edit_message_text("⏳ سرور هوش مصنوعی موقتاً شلوغ است. لطفاً چند لحظه بعد دوباره تلاش کنید.")
+            else:
+                await q.edit_message_text(f"خطا: {e}")
             return
         await q.edit_message_text(f"📝 خلاصه {info['label']}:")
         await update.effective_chat.send_message(summary[:4000])
@@ -887,7 +895,10 @@ async def on_count(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         ch = data["chapters"][idx]
         qs = await asyncio.to_thread(generate_questions, grade, SUBJECTS[subj_key]["label"], ch["title"], ch["text"], n)
     except Exception as e:
-        await q.edit_message_text(f"خطا: {e}")
+        if any(k in str(e) for k in ("504", "Deadline", "429")):
+            await q.edit_message_text("⏳ سرور هوش مصنوعی موقتاً شلوغ است. لطفاً کمی بعد دوباره تلاش کنید.")
+        else:
+            await q.edit_message_text(f"خطا: {e}")
         return
     if not qs:
         await q.edit_message_text("سوالی تولید نشد.")
@@ -974,6 +985,9 @@ def trigger_github_cache_workflow():
         return False, f"خطا: {e}"
 
 async def on_text_general(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if ctx.user_data.get("awaiting_page"):
+        await on_page_text(update, ctx)
+        return
     if ctx.user_data.get("awaiting_school"):
         if not is_admin(update.effective_user.id):
             return
@@ -984,8 +998,6 @@ async def on_text_general(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         else:
             await update.message.reply_text("نام نامعتبر است.")
         ctx.user_data["awaiting_school"] = False
-        return
-    await on_text(update, ctx)
 
 def main():
     app = ApplicationBuilder().token(BOT_TOKEN).build()

@@ -34,6 +34,19 @@ SUBJECTS = {
     "social": {"label": "تعلیمات اجتماعی", "keywords": ["مطالعات اجتماعی", "تعلیمات اجتماعی", "اجتماعی"]},
 }
 
+BAD_WORDS = ["راهنمای معلم", "کتاب کار", "کار و تمرین", "پاسخ", "تمرین", "آزمون", "نگارش"]
+
+FA_NUM_MAP = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+
+def norm_fa(s: str) -> str:
+    if not s:
+        return ""
+    return (
+        s.replace("ي", "ی").replace("ك", "ک")
+         .replace("\u200c", " ")
+         .translate(FA_NUM_MAP)
+    )
+
 def fetch(url):
     r = requests.get(url, headers=HEADERS, timeout=30)
     r.raise_for_status()
@@ -47,13 +60,12 @@ def scrape_catalog():
         try:
             r = fetch(url)
         except Exception as e:
-            print("خطا در دریافت کاتالوگ:", e)
+            print("خطا در کاتالوگ:", e)
             break
         soup = BeautifulSoup(r.text, "html.parser")
         found = 0
         for a in soup.find_all("a", href=True):
-            href = a["href"]
-            m = re.search(r"/books/(\d+)", href)
+            m = re.search(r"/books/(\d+)", a["href"])
             if not m:
                 continue
             bid = m.group(1)
@@ -65,7 +77,7 @@ def scrape_catalog():
             card = a.find_parent(["div", "article", "li", "tr", "td"]) or a.parent
             card_text = card.get_text(" ", strip=True) if card else title
             seen.add(bid)
-            books.append({"id": bid, "title": title[:90], "text": (title + " " + card_text)[:300]})
+            books.append({"id": bid, "title": title[:90], "text": norm_fa(title + " " + card_text)[:300]})
             found += 1
         if found == 0:
             break
@@ -73,21 +85,38 @@ def scrape_catalog():
     return books
 
 def pick_book(books, grade, subject_key):
-    grade_kws = GRADE_KEYWORDS.get(grade, [])
-    subj_kws = SUBJECTS[subject_key]["keywords"]
+    grade_kws = [norm_fa(x) for x in GRADE_KEYWORDS.get(grade, [])]
+    subj_kws = [norm_fa(x) for x in SUBJECTS[subject_key]["keywords"]]
+
     candidates = []
     for b in books:
-        full = (b["title"] + " " + b["text"]).strip()
+        full = norm_fa(b["title"] + " " + b["text"])
         if not any(gk in full for gk in grade_kws):
             continue
         if not any(sk in full for sk in subj_kws):
             continue
         if subject_key == "farsi" and "نگارش" in full:
             continue
+        if any(bad in full for bad in BAD_WORDS):
+            # برای فارسی، خود کتاب «فارسی» باید بماند؛ فقط اگر کلمه بد غالب بود رد کن
+            if "کتاب کار" in full or "راهنمای معلم" in full or "کار و تمرین" in full:
+                continue
         candidates.append(b)
+
     if not candidates:
         return None
-    candidates.sort(key=lambda x: len(x["title"]))
+
+    def score(b):
+        full = norm_fa(b["title"] + " " + b["text"])
+        s = 0
+        if "کتاب دانش" in full or "دانش‌آموز" in full:
+            s -= 100
+        if any(bad in full for bad in BAD_WORDS):
+            s += 50
+        s += len(b["title"])
+        return s
+
+    candidates.sort(key=score)
     return candidates[0]
 
 def get_pdf_url(book_id):
@@ -117,35 +146,95 @@ def download_pdf(book_id):
         f.write(r.content)
     return path
 
-def extract_chapters(pdf_path):
+HEAD_RE = re.compile(
+    r"(?:فصل|درس|بخش|واحد)\s*[:.\-]?\s*"
+    r"(?:[0-9]{1,2}|اول|دوم|سوم|چهارم|پنجم|ششم|هفتم|هشتم|نهم|دهم|یازدهم|دوازدهم|یک|دو|سه|چهار|پنج|شش|هفت|هشت|نه|ده|یازده|دوازده)"
+    r"(?:\s*[:.\-]?\s*[^\n]{0,45})?"
+)
+
+def clean_line(ln: str) -> str:
+    return re.sub(r"\s+", " ", ln).strip()
+
+def extract_book_data(pdf_path):
     doc = fitz.open(pdf_path)
-    full_text = "\n".join(page.get_text("text") for page in doc)
+    raw_pages = [page.get_text("text") or "" for page in doc]
     doc.close()
 
-    pattern = re.compile(
-        r"(?m)^\s*((?:فصل|درس|بخش)\s*"
-        r"(?:[0-9۰-۹]+|اول|دوم|سوم|چهارم|پنجم|ششم|هفتم|هشتم|نهم|دهم|یازدهم|دوازدهم)"
-        r"[^\n]{0,50})"
-    )
-    matches = list(pattern.finditer(full_text))
+    norm_pages = [norm_fa(p) for p in raw_pages]
+
+    # پیدا کردن عناوین فصل/درس در بالای هر صفحه، با فیلتر کردن صفحات فهرست
+    found = []  # [(page_idx, title)]
+    for i, ptxt in enumerate(norm_pages):
+        lines = [clean_line(l) for l in ptxt.splitlines() if clean_line(l)]
+        if not lines:
+            continue
+        # اگر صفحه فهرست بود (چند عنوان پشت سر هم)، رد کن
+        page_head_hits = 0
+        for l in lines[:15]:
+            if HEAD_RE.search(l):
+                page_head_hits += 1
+        if page_head_hits >= 3 and len(ptxt) < 1500:
+            continue
+
+        for l in lines[:12]:
+            m = HEAD_RE.search(l)
+            if m:
+                title = clean_line(m.group(0))
+                # عنوان خیلی کوتاه/بی‌معنی نباشد
+                if len(title) >= 5:
+                    found.append((i, title[:60]))
+                break
+
+    # حذف تکراری‌های پشت سر هم یا با فاصله کم
     chapters = []
+    seen_titles = set()
+    for i, title in found:
+        key = (title, i // 2)
+        if key in seen_titles:
+            continue
+        seen_titles.add(key)
+        chapters.append({"page": i, "title": title})
 
-    if len(matches) >= 2:
-        for i, m in enumerate(matches):
-            end = matches[i + 1].start() if i + 1 < len(matches) else len(full_text)
-            title = re.sub(r"\s+", " ", m.group(1)).strip()
-            text = full_text[m.end():end].strip()
-            if len(text) > 200:
-                chapters.append({"title": title[:55], "text": text})
+    # اگر تعداد عناوین کم بود، صفحه‌ها را به بخش‌های منطقی تقسیم کن
+    if len(chapters) < 3:
+        chapters = []
+        total = len(norm_pages)
+        step = max(total // 5, 1)
+        for i in range(0, total, step):
+            chapters.append({"page": i, "title": f"بخش {len(chapters)+1}"})
+            if len(chapters) >= 5:
+                break
 
-    if not chapters:
-        chunk_size = max(len(full_text) // 5, 5000)
+    # ساخت متن هر فصل بر اساس صفحه شروع تا صفحه شروع فصل بعدی
+    final_chapters = []
+    for idx, ch in enumerate(chapters):
+        start = ch["page"]
+        end = chapters[idx + 1]["page"] if idx + 1 < len(chapters) else len(raw_pages)
+        if end <= start:
+            end = min(start + 3, len(raw_pages))
+        text_parts = []
+        for p in range(start, end):
+            text_parts.append(raw_pages[p])
+        txt = "\n".join(text_parts).strip()
+        if len(txt) > 150:
+            final_chapters.append({"title": ch["title"], "text": txt})
+
+    if not final_chapters:
+        # آخرین راه‌حل: کل متن به ۵ بخش
+        full = "\n".join(raw_pages)
+        chunk = max(len(full) // 5, 4000)
         for i in range(5):
-            part = full_text[i * chunk_size:(i + 1) * chunk_size]
+            part = full[i * chunk:(i + 1) * chunk].strip()
             if len(part) > 200:
-                chapters.append({"title": f"بخش {i+1}", "text": part})
+                final_chapters.append({"title": f"بخش {i+1}", "text": part})
 
-    return chapters[:25]
+    # ذخیره متن هر صفحه به صورت جدا برای قابلیت «صفحه خاص»
+    pages_clean = [clean_line(p) for p in raw_pages]
+
+    return {
+        "chapters": final_chapters[:25],
+        "pages": pages_clean,
+    }
 
 def main():
     print("در حال دریافت کاتالوگ...")
@@ -170,11 +259,11 @@ def main():
 
             try:
                 pdf_path = download_pdf(bid)
-                chapters = extract_chapters(pdf_path)
-                chapters_data[bid] = chapters
-                print(f"   📖 {len(chapters)} فصل استخراج شد")
+                data = extract_book_data(pdf_path)
+                chapters_data[bid] = data
+                print(f"   📖 {len(data['chapters'])} فصل، {len(data['pages'])} صفحه")
             except Exception as e:
-                print(f"   ❌ خطا در استخراج {bid}: {e}")
+                print(f"   ❌ خطا در {bid}: {e}")
             time.sleep(1)
 
     with open("data/books.json", "w", encoding="utf-8") as f:

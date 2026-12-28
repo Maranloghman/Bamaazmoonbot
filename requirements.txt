@@ -6,3 +6,5 @@ beautifulsoup4
 reportlab
 arabic-reshaper
 python-bidi
+matplotlib
+pillow

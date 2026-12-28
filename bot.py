@@ -6,16 +6,11 @@ import html
 import ast
 import time
 import asyncio
-import hashlib
 import requests
 import fitz
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import google.generativeai as genai
 import arabic_reshaper
 from bidi.algorithm import get_display
-from PIL import Image
 from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.colors import HexColor, white
@@ -62,7 +57,6 @@ GROQ_MODELS = [
 ]
 
 os.makedirs("cache", exist_ok=True)
-os.makedirs("cache/math", exist_ok=True)
 
 GRADE_NAMES = {4: "پایه چهارم دبستان", 5: "پایه پنجم دبستان", 6: "پایه ششم دبستان"}
 
@@ -80,7 +74,6 @@ RUNTIME_SETTINGS = {"school_name": "آموزشگاه"}
 
 AI_CACHE = {}
 LAST_AI_CALL = 0.0
-MATH_IMG_CACHE = {}
 
 FONT_REG = "cache/Vazirmatn-Regular.ttf"
 FONT_BOLD = "cache/Vazirmatn-Bold.ttf"
@@ -114,7 +107,7 @@ def to_fa_digits(text):
 def to_ascii_digits(text):
     return str(text).translate(EN_DIGITS)
 
-# ---------------- تشخیص و تبدیل ریاضی ----------------
+# ---------------- تشخیص عبارت‌های ریاضی ----------------
 
 _TERM = r"(?:[0-9]+\s+[0-9]+/[0-9]+|[0-9]+/[0-9]+|[0-9]+(?:\.[0-9]+)?)"
 _OP = r"[+\-×÷=<>≤≥≠±*/^−]"
@@ -137,77 +130,6 @@ def normalize_math_text(s: str) -> str:
     s = re.sub(r"[ \t]+", " ", s).strip()
     return s
 
-def math_to_latex(expr: str) -> str:
-    s = to_ascii_digits(str(expr or ""))
-    # √ placeholders
-    s = re.sub(r"√\s*\(([^)]+)\)", r"\\sqrt{\1}", s)
-    s = re.sub(r"√\s*(\d+(?:\.\d+)?)", r"\\sqrt{\1}", s)
-    # mixed
-    s = re.sub(r"(?<![\d.])(\d+)\s+(\d+)/(\d+)(?![\d.])", r"\1\\frac{\2}{\3}", s)
-    # fracs
-    s = re.sub(r"(?<![\d.])(\d+)/(\d+)(?![\d.])", r"\\frac{\1}{\2}", s)
-    # exponents unicode
-    for ch, exp in [("²", "2"), ("³", "3"), ("⁴", "4"), ("⁰", "0"), ("¹", "1")]:
-        s = s.replace(ch, f"^{exp}")
-    s = re.sub(r"\^(\d+)", r"^{\1}", s)
-    # unicode ops
-    s = s.replace("×", " \\times ").replace("÷", " \\div ").replace("·", " \\cdot ")
-    s = s.replace("≤", " \\leq ").replace("≥", " \\geq ").replace("≠", " \\neq ")
-    s = s.replace("±", " \\pm ").replace("∓", " \\mp ").replace("≈", " \\approx ")
-    s = s.replace("∞", " \\infty ").replace("π", " \\pi ")
-    s = s.replace("٪", " \\% ").replace("%", " \\% ")
-    s = re.sub(r"\s+", " ", s).strip()
-    return s
-
-def render_math_png(expr_or_latex: str, font_size_pt: float, is_latex: bool = False):
-    latex = expr_or_latex if is_latex else math_to_latex(expr_or_latex)
-    if not latex:
-        return None
-    key = (latex, round(font_size_pt, 2))
-    if key in MATH_IMG_CACHE and os.path.exists(MATH_IMG_CACHE[key][0]):
-        return MATH_IMG_CACHE[key]
-    h = hashlib.md5(f"{latex}|{font_size_pt}".encode("utf-8")).hexdigest()[:16]
-    out = f"cache/math/{h}.png"
-    if not os.path.exists(out):
-        try:
-            matplotlib.rcParams["mathtext.fontset"] = "cm"
-            fig = plt.figure(figsize=(0.01, 0.01))
-            fig.text(0, 0, f"${latex}$", fontsize=font_size_pt, color="#1E293B")
-            fig.savefig(out, dpi=300, transparent=True, bbox_inches="tight", pad_inches=0.02)
-            plt.close(fig)
-        except Exception as e:
-            print("math render error:", e)
-            try:
-                plt.close("all")
-            except Exception:
-                pass
-            return None
-    try:
-        img = Image.open(out)
-        w_pt = img.width * 72.0 / 300.0
-        h_pt = img.height * 72.0 / 300.0
-    except Exception:
-        return None
-    MATH_IMG_CACHE[key] = (out, w_pt, h_pt)
-    return MATH_IMG_CACHE[key]
-
-def split_tokens(text):
-    s = normalize_math_text(str(text or ""))
-    tokens = []
-    pos = 0
-    for m in MATH_TOKEN_PAT.finditer(s):
-        if m.start() > pos:
-            for w in s[pos:m.start()].split():
-                tokens.append(("word", w))
-        tokens.append(("math", m.group(0)))
-        pos = m.end()
-    if pos < len(s):
-        for w in s[pos:].split():
-            tokens.append(("word", w))
-    return tokens
-
-# ---------------- فونت فارسی برای متن ----------------
-
 def fa(text):
     s = str(text or "").replace("\u00A0", " ")
     s = normalize_math_text(s)
@@ -225,7 +147,243 @@ def fa(text):
     disp = re.sub(r"[\u202A-\u202E\u2066-\u2069]", "", disp)
     return disp.translate(FA_DIGITS)
 
-# ---------------- کش ----------------
+def fa_num(text):
+    return to_fa_digits(str(text))
+
+def split_tokens(text):
+    s = normalize_math_text(str(text or ""))
+    tokens = []
+    pos = 0
+    for m in MATH_TOKEN_PAT.finditer(s):
+        if m.start() > pos:
+            for w in s[pos:m.start()].split():
+                tokens.append(("word", w))
+        tokens.append(("math", m.group(0)))
+        pos = m.end()
+    if pos < len(s):
+        for w in s[pos:].split():
+            tokens.append(("word", w))
+    return tokens
+
+# ---------------- موتور رسم برداری ریاضی با فونت وزیرمتن ----------------
+
+MATH_FONT_REG = "Vazirmatn-Regular"
+MATH_FONT_BOLD = "Vazirmatn-Bold"
+
+def parse_math_items(expr: str):
+    """عبارت را به آیتم‌های ریاضی می‌شکند: mixed, frac, sqrt, num, op"""
+    s = normalize_math_text(expr)
+    items = []
+    pos = 0
+    pat = re.compile(
+        r"(\d+)\s+(\d+)/(\d+)|(\d+)/(\d+)|√\s*(\d+)|(\d+(?:\.\d+)?)|([+\-×÷=<>≤≥≠±^])"
+    )
+    for m in pat.finditer(s):
+        if m.start() > pos:
+            rest = s[pos:m.start()].strip()
+            if rest:
+                items.append(("text", rest))
+        if m.group(1) and m.group(2) and m.group(3):
+            items.append(("mixed", m.group(1), m.group(2), m.group(3)))
+        elif m.group(4) and m.group(5):
+            items.append(("frac", m.group(4), m.group(5)))
+        elif m.group(6):
+            items.append(("sqrt", m.group(6)))
+        elif m.group(7):
+            items.append(("num", m.group(7)))
+        elif m.group(8):
+            items.append(("op", m.group(8)))
+        pos = m.end()
+    if pos < len(s):
+        rest = s[pos:].strip()
+        if rest:
+            items.append(("text", rest))
+    return items
+
+def measure_math(expr: str, fs: float, font_name: str, c) -> tuple:
+    """عرض و ارتفاع کل عبارت ریاضی با فونت فارسی"""
+    items = parse_math_items(expr)
+    w_total = 0.0
+    h_total = fs * 1.25
+    space = fs * 0.25
+    for idx, it in enumerate(items):
+        if idx > 0:
+            w_total += space
+        kind = it[0]
+        if kind == "mixed":
+            _, whole, num, den = it
+            w_whole = c.stringWidth(fa_num(whole), font_name, fs)
+            sub_fs = fs * 0.72
+            w_num = c.stringWidth(fa_num(num), font_name, sub_fs)
+            w_den = c.stringWidth(fa_num(den), font_name, sub_fs)
+            w_frac = max(w_num, w_den) + fs * 0.16
+            w_total += w_whole + fs * 0.10 + w_frac
+            h_total = max(h_total, fs * 1.4)
+        elif kind == "frac":
+            _, num, den = it
+            sub_fs = fs * 0.72
+            w_num = c.stringWidth(fa_num(num), font_name, sub_fs)
+            w_den = c.stringWidth(fa_num(den), font_name, sub_fs)
+            w_total += max(w_num, w_den) + fs * 0.16
+            h_total = max(h_total, fs * 1.4)
+        elif kind == "sqrt":
+            _, num = it
+            w_total += c.stringWidth("√", font_name, fs) + c.stringWidth(fa_num(num), font_name, fs) + fs * 0.1
+        elif kind == "num":
+            _, num = it
+            w_total += c.stringWidth(fa_num(num), font_name, fs)
+        elif kind == "op":
+            _, op = it
+            w_total += c.stringWidth(op, font_name, fs)
+        else:
+            _, txt = it
+            w_total += c.stringWidth(fa(txt), font_name, fs)
+    return w_total, h_total
+
+def draw_math_expr(c, x_left: float, y_center: float, expr: str, fs: float, font_name: str, color):
+    """رسم برداری عبارت ریاضی به شکل کتاب درسی، با مرکز عمودی y_center و شروع از x_left"""
+    items = parse_math_items(expr)
+    space = fs * 0.25
+    sub_fs = fs * 0.72
+    x = x_left
+    c.saveState()
+    c.setFillColor(color)
+    c.setStrokeColor(color)
+
+    for idx, it in enumerate(items):
+        if idx > 0:
+            x += space
+        kind = it[0]
+        if kind == "mixed":
+            _, whole, num, den = it
+            # عدد صحیح
+            c.setFont(font_name, fs)
+            w_whole = c.stringWidth(fa_num(whole), font_name, fs)
+            c.drawString(x, y_center - fs * 0.32, fa_num(whole))
+            x += w_whole + fs * 0.10
+            # کسر
+            w_num = c.stringWidth(fa_num(num), font_name, sub_fs)
+            w_den = c.stringWidth(fa_num(den), font_name, sub_fs)
+            w_frac = max(w_num, w_den) + fs * 0.16
+            bar_y = y_center + fs * 0.02
+            c.setLineWidth(max(0.8, fs * 0.07))
+            c.line(x, bar_y, x + w_frac, bar_y)
+            c.setFont(font_name, sub_fs)
+            c.drawCentredString(x + w_frac / 2, bar_y + fs * 0.14, fa_num(num))
+            c.drawCentredString(x + w_frac / 2, bar_y - sub_fs * 0.88, fa_num(den))
+            x += w_frac
+        elif kind == "frac":
+            _, num, den = it
+            w_num = c.stringWidth(fa_num(num), font_name, sub_fs)
+            w_den = c.stringWidth(fa_num(den), font_name, sub_fs)
+            w_frac = max(w_num, w_den) + fs * 0.16
+            bar_y = y_center + fs * 0.02
+            c.setLineWidth(max(0.8, fs * 0.07))
+            c.line(x, bar_y, x + w_frac, bar_y)
+            c.setFont(font_name, sub_fs)
+            c.drawCentredString(x + w_frac / 2, bar_y + fs * 0.14, fa_num(num))
+            c.drawCentredString(x + w_frac / 2, bar_y - sub_fs * 0.88, fa_num(den))
+            x += w_frac
+        elif kind == "sqrt":
+            _, num = it
+            c.setFont(font_name, fs)
+            w_root = c.stringWidth("√", font_name, fs)
+            c.drawString(x, y_center - fs * 0.32, "√")
+            x += w_root
+            w_n = c.stringWidth(fa_num(num), font_name, fs)
+            c.drawString(x, y_center - fs * 0.32, fa_num(num))
+            # خط بالای رادیکال
+            c.setLineWidth(max(0.7, fs * 0.06))
+            c.line(x, y_center + fs * 0.48, x + w_n + fs * 0.06, y_center + fs * 0.48)
+            x += w_n + fs * 0.06
+        elif kind == "num":
+            _, num = it
+            c.setFont(font_name, fs)
+            w_n = c.stringWidth(fa_num(num), font_name, fs)
+            c.drawString(x, y_center - fs * 0.32, fa_num(num))
+            x += w_n
+        elif kind == "op":
+            _, op = it
+            c.setFont(font_name, fs)
+            w_op = c.stringWidth(op, font_name, fs)
+            c.drawString(x, y_center - fs * 0.32, op)
+            x += w_op
+        else:
+            _, txt = it
+            c.setFont(font_name, fs)
+            t = fa(txt)
+            w_t = c.stringWidth(t, font_name, fs)
+            c.drawString(x, y_center - fs * 0.32, t)
+            x += w_t
+    c.restoreState()
+
+def measure_token(tok, font_name, font_size, c):
+    kind, val = tok
+    if kind == "math":
+        w, h = measure_math(val, font_size, font_name, c)
+        return ("math", val, w, h)
+    else:
+        w = c.stringWidth(fa(val), font_name, font_size)
+        return ("word", val, w, font_size * 1.25)
+
+def wrap_mixed_lines(text, font_name, font_size, max_width, c):
+    tokens = split_tokens(text)
+    space_w = font_size * 0.35
+    measured = [measure_token(t, font_name, font_size, c) for t in tokens]
+    lines = []
+    cur = []
+    cur_w = 0
+    for item in measured:
+        add_w = item[2] + (space_w if cur else 0)
+        if cur_w + add_w > max_width and cur:
+            lines.append(cur)
+            cur = [item]
+            cur_w = item[2]
+        else:
+            cur.append(item)
+            cur_w += add_w
+    if cur:
+        lines.append(cur)
+    return lines
+
+def line_height_for(line, font_size):
+    h = font_size * 1.45
+    for it in line:
+        if it[0] == "math":
+            h = max(h, it[3] + 4)
+    return h
+
+def draw_mixed_line(c, x_right, y_center, line, font_name, font_size, space_w=None, color=COLOR_TEXT):
+    if space_w is None:
+        space_w = font_size * 0.35
+    x = x_right
+    for it in line:
+        if it[0] == "math":
+            _, expr, w, h = it
+            draw_math_expr(c, x - w, y_center, expr, font_size, font_name, color)
+            x -= w + space_w
+        else:
+            _, val, w, _ = it
+            c.setFont(font_name, font_size)
+            c.setFillColor(color)
+            c.drawString(x - w, y_center - font_size * 0.32, fa(val))
+            x -= w + space_w
+
+def wrap_persian(text, font_name, font_size, max_width, c):
+    words = str(text).split()
+    lines = []
+    cur = ""
+    for w in words:
+        test = (cur + " " + w).strip() if cur else w
+        if c.stringWidth(fa(test), font_name, font_size) <= max_width or not cur:
+            cur = test
+        else:
+            lines.append(cur); cur = w
+    if cur:
+        lines.append(cur)
+    return lines
+
+# ---------------- فونت و کش ----------------
 
 def ensure_fonts():
     files = {
@@ -247,8 +405,8 @@ def register_fonts():
     if FONTS_REGISTERED:
         return
     ensure_fonts()
-    pdfmetrics.registerFont(TTFont("Vazirmatn-Regular", FONT_REG))
-    pdfmetrics.registerFont(TTFont("Vazirmatn-Bold", FONT_BOLD))
+    pdfmetrics.registerFont(TTFont(MATH_FONT_REG, FONT_REG))
+    pdfmetrics.registerFont(TTFont(MATH_FONT_BOLD, FONT_BOLD))
     FONTS_REGISTERED = True
 
 def main_menu_keyboard(user_id: int):
@@ -431,10 +589,10 @@ def generate_questions(grade, book_title, chapter_title, chapter_text, n):
 - مناسب دانش‌آموز {GRADE_NAMES.get(grade, str(grade))} باشد.
 - دقیقاً ۴ گزینه بده، کوتاه و بدون شماره‌گذاری.
 - فقط یک گزینه درست باشد.
+- در فارسی از اصطلاحات درست کتاب درسی استفاده کن؛ مثلاً به‌جای «کسر نامتساوی» بگو «کسر متعارفی» یا «کسر بزرگتر از واحد».
 - برای اعداد مخلوط حتماً بین عدد صحیح و کسر فاصله بگذار؛ مثال: 2 1/3 (نه 21/3).
 - کسرها را به شکل a/b بنویس؛ مثال: 7/3.
 - عبارت‌های ریاضی را با فاصله و نمادهای استاندارد بنویس؛ مثال: 2 3/5 + 1 2/5.
-- اگر جذر یا توان داری از √ و ^ استفاده کن.
 - خروجی فقط یک آرایه JSON معتبر باشد، بدون ``` و بدون توضیح اضافه:
 [{{"q":"متن سوال","options":["گزینه ۱","گزینه ۲","گزینه ۳","گزینه ۴"],"answer":0,"explain":"توضیح کوتاه"}}]
 متن:
@@ -482,7 +640,7 @@ def generate_summary_data(grade, book_title, title, text):
     prompt = f"""تو یک معلم {GRADE_NAMES.get(grade, str(grade))} هستی.
 از متن زیر (کتاب «{book_title}»، بخش «{title}») یک خلاصه کوتاه، ۵ نکته کلیدی و ۳ سوال خودآزمایی با جواب بساز.
 فارسی روان و ساده، مناسب دانش‌آموز {GRADE_NAMES.get(grade, str(grade))}.
-اگر عبارت ریاضی یا عدد مخلوط داری، آن را با فاصله و استاندارد بنویس (مثال: 2 1/3 و 7/3 و 2 3/5 + 1 2/5).
+در عبارات ریاضی از اصطلاحات استاندارد کتاب درسی استفاده کن و اعداد مخلوط را با فاصله بنویس (مثال: 2 1/3 و 7/3).
 خروجی فقط یک شیء JSON معتبر باشد، بدون ``` و بدون توضیح اضافه:
 {{
   "summary": "متن خلاصه کوتاه...",
@@ -519,13 +677,27 @@ def generate_summary_data(grade, book_title, title, text):
 
 # ---------------- HTML با KaTeX ----------------
 
+def math_to_latex(expr: str) -> str:
+    s = to_ascii_digits(str(expr or ""))
+    s = re.sub(r"√\s*\(([^)]+)\)", r"\\sqrt{\1}", s)
+    s = re.sub(r"√\s*(\d+(?:\.\d+)?)", r"\\sqrt{\1}", s)
+    s = re.sub(r"(?<![\d.])(\d+)\s+(\d+)/(\d+)(?![\d.])", r"\1\\frac{\2}{\3}", s)
+    s = re.sub(r"(?<![\d.])(\d+)/(\d+)(?![\d.])", r"\\frac{\1}{\2}", s)
+    for ch, exp in [("²", "2"), ("³", "3"), ("⁴", "4"), ("⁰", "0"), ("¹", "1")]:
+        s = s.replace(ch, f"^{exp}")
+    s = re.sub(r"\^(\d+)", r"^{\1}", s)
+    s = s.replace("×", " \\times ").replace("÷", " \\div ").replace("·", " \\cdot ")
+    s = s.replace("≤", " \\leq ").replace("≥", " \\geq ").replace("≠", " \\neq ")
+    s = s.replace("±", " \\pm ").replace("≈", " \\approx ").replace("∞", " \\infty ")
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
 def html_math_text(text):
     s = normalize_math_text(str(text or ""))
     parts = []
     pos = 0
     def esc(t):
-        t = html.escape(t, quote=False)
-        return to_fa_digits(t)
+        return to_fa_digits(html.escape(t, quote=False))
     for m in MATH_TOKEN_PAT.finditer(s):
         if m.start() > pos:
             parts.append(esc(s[pos:m.start()]))
@@ -576,38 +748,21 @@ def create_summary_html(out_path, grade_label, subject_label, title, data):
       onload="renderMathInElement(document.body, {{delimiters:[{{left:'\\\\(',right:'\\\\)',display:false}}]}});"></script>
     <style>
         :root {{
-            --primary: #1E3A8A;
-            --accent: #2563EB;
-            --gold: #D97706;
-            --gold-light: #FEF3C7;
-            --green: #059669;
-            --green-bg: #ECFDF5;
-            --green-border: #A7F3D0;
-            --bg: #F1F5F9;
-            --card: #FFFFFF;
-            --text: #1E293B;
-            --muted: #64748B;
-            --border: #CBD5E1;
+            --primary: #1E3A8A; --accent: #2563EB; --gold: #D97706; --gold-light: #FEF3C7;
+            --green: #059669; --green-bg: #ECFDF5; --green-border: #A7F3D0;
+            --bg: #F1F5F9; --card: #FFFFFF; --text: #1E293B; --muted: #64748B; --border: #CBD5E1;
         }}
         * {{ box-sizing: border-box; margin: 0; padding: 0; }}
         body {{
             font-family: 'Vazirmatn', Tahoma, sans-serif;
-            background-color: var(--bg);
-            color: var(--text);
-            line-height: 1.9;
-            padding: 16px;
+            background-color: var(--bg); color: var(--text); line-height: 1.9; padding: 16px;
         }}
         .container {{ max-width: 720px; margin: 0 auto; }}
         .math {{ direction: ltr; unicode-bidi: isolate; }}
         .header {{
             background: linear-gradient(135deg, var(--primary), var(--accent));
-            color: #fff;
-            border-radius: 16px;
-            padding: 22px 20px;
-            margin-bottom: 20px;
-            position: relative;
-            overflow: hidden;
-            box-shadow: 0 8px 20px rgba(30, 58, 138, 0.25);
+            color: #fff; border-radius: 16px; padding: 22px 20px; margin-bottom: 20px;
+            position: relative; overflow: hidden; box-shadow: 0 8px 20px rgba(30, 58, 138, 0.25);
         }}
         .header::before {{
             content: ""; position: absolute; right: 0; top: 0; bottom: 0;
@@ -630,9 +785,8 @@ def create_summary_html(out_path, grade_label, subject_label, title, data):
         .summary-text {{ font-size: 0.96rem; text-align: justify; }}
         .key-points {{ list-style: none; }}
         .key-points li {{
-            display: flex; align-items: flex-start; gap: 12px;
-            background: #F8FAFC; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px;
-            border: 1px solid #E2E8F0;
+            display: flex; align-items: flex-start; gap: 12px; background: #F8FAFC;
+            border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; border: 1px solid #E2E8F0;
         }}
         .point-num {{
             background: var(--accent); color: #fff; min-width: 26px; height: 26px; border-radius: 50%;
@@ -659,9 +813,7 @@ def create_summary_html(out_path, grade_label, subject_label, title, data):
             padding: 10px 15px 14px 15px; font-size: 0.92rem; color: #065F46;
             border-top: 1px dashed var(--green-border);
         }}
-        .footer-note {{
-            text-align: center; color: var(--muted); font-size: 0.8rem; margin-top: 10px;
-        }}
+        .footer-note {{ text-align: center; color: var(--muted); font-size: 0.8rem; margin-top: 10px; }}
     </style>
 </head>
 <body>
@@ -671,7 +823,6 @@ def create_summary_html(out_path, grade_label, subject_label, title, data):
         <p>{html_math_text(grade_label)}</p>
         <span class="badge">✦ طراحی هوشمند ✦</span>
     </div>
-
     <div class="card">
         <h2 class="section-title">📝 خلاصهٔ کوتاه</h2>
         <p class="summary-text">{summary_html}</p>
@@ -704,7 +855,7 @@ def create_summary_html(out_path, grade_label, subject_label, title, data):
         f.write(html_content)
     return out_path
 
-# ---------------- PDF با رندر ریاضی واقعی ----------------
+# ---------------- طراحی PDF ----------------
 
 class DesignedCanvas(canvas.Canvas):
     def __init__(self, *args, footer_subject="", **kwargs):
@@ -732,9 +883,9 @@ class DesignedCanvas(canvas.Canvas):
         self.line(margin, 44, W - margin, 44)
         self.setStrokeColor(COLOR_GOLD); self.setLineWidth(1.8)
         self.line(W / 2 - 30, 44, W / 2 + 30, 44)
-        self.setFont("Vazirmatn-Bold", 8.5); self.setFillColor(COLOR_PRIMARY)
+        self.setFont(MATH_FONT_BOLD, 8.5); self.setFillColor(COLOR_PRIMARY)
         self.drawCentredString(W / 2, 29, fa(f"صفحه {self._pageNumber} از {page_count}"))
-        self.setFont("Vazirmatn-Regular", 8); self.setFillColor(COLOR_MUTED)
+        self.setFont(MATH_FONT_REG, 8); self.setFillColor(COLOR_MUTED)
         if self.footer_subject:
             self.drawRightString(W - margin, 29, fa(self.footer_subject))
         self.drawString(margin, 29, fa("ربات هوشمند طراحی سوال"))
@@ -748,85 +899,6 @@ def draw_rounded_box(c, x, y, w, h, r=8, fill_color=None, stroke_color=None, lin
     c.roundRect(x, y, w, h, r, stroke=1 if stroke_color else 0, fill=1 if fill_color else 0)
     c.restoreState()
 
-# ---------------- چیدمان متن مخلوط ----------------
-
-def measure_token(tok, font_name, font_size, c):
-    kind, val = tok
-    if kind == "math":
-        res = render_math_png(val, font_size)
-        if res is None:
-            # fallback: treat as text
-            w = c.stringWidth(fa(val), font_name, font_size)
-            return ("word", val, w, None)
-        png, w, h = res
-        return ("math", png, w, h)
-    else:
-        w = c.stringWidth(fa(val), font_name, font_size)
-        return ("word", val, w, None)
-
-def wrap_mixed_lines(text, font_name, font_size, max_width, c):
-    tokens = split_tokens(text)
-    space_w = font_size * 0.35
-    measured = [measure_token(t, font_name, font_size, c) for t in tokens]
-    lines = []
-    cur = []
-    cur_w = 0
-    for item in measured:
-        add_w = item[2] + (space_w if cur else 0)
-        if cur_w + add_w > max_width and cur:
-            lines.append(cur)
-            cur = [item]
-            cur_w = item[2]
-        else:
-            cur.append(item)
-            cur_w += add_w
-    if cur:
-        lines.append(cur)
-    return lines
-
-def line_height_for(line, font_size):
-    mh = font_size * 1.4
-    for it in line:
-        if it[0] == "math":
-            mh = max(mh, it[3] + 4)
-    return mh
-
-def draw_mixed_line(c, x_right, y_baseline, line, font_name, font_size, space_w=None):
-    if space_w is None:
-        space_w = font_size * 0.35
-    x = x_right
-    for it in line:
-        if it[0] == "math":
-            _, png, w, h = it
-            img_y = y_baseline + font_size * 0.35 - h / 2
-            try:
-                c.drawImage(png, x - w, img_y, w, h, mask='auto')
-            except Exception as e:
-                print("drawImage err:", e)
-            x -= w + space_w
-        else:
-            _, val, w, _ = it
-            c.setFont(font_name, font_size)
-            c.setFillColor(COLOR_TEXT)
-            c.drawString(x - w, y_baseline, fa(val))
-            x -= w + space_w
-
-def wrap_persian(text, font_name, font_size, max_width, c):
-    words = str(text).split()
-    lines = []
-    cur = ""
-    for w in words:
-        test = (cur + " " + w).strip() if cur else w
-        if c.stringWidth(fa(test), font_name, font_size) <= max_width or not cur:
-            cur = test
-        else:
-            lines.append(cur); cur = w
-    if cur:
-        lines.append(cur)
-    return lines
-
-# ---------------- PDF: هدر و کارت‌ها ----------------
-
 def draw_page_header(c, subject_label, grade_label, chapter_title):
     W, H = A4
     margin = 40
@@ -837,12 +909,12 @@ def draw_page_header(c, subject_label, grade_label, chapter_title):
     draw_rounded_box(c, W - margin - 16, banner_y, 16, banner_h, r=10, fill_color=COLOR_GOLD)
     draw_rounded_box(c, margin, banner_y, 8, banner_h, r=6, fill_color=COLOR_GOLD)
     c.setFillColor(COLOR_WHITE)
-    c.setFont("Vazirmatn-Bold", 15.5)
+    c.setFont(MATH_FONT_BOLD, 15.5)
     c.drawRightString(W - margin - 28, banner_y + 40, fa(f"دفترچه آزمون {subject_label}"))
-    c.setFont("Vazirmatn-Regular", 10.5)
+    c.setFont(MATH_FONT_REG, 10.5)
     c.setFillColor(HexColor("#DBEAFE"))
     c.drawRightString(W - margin - 28, banner_y + 18, fa(f"{grade_label}  |  {chapter_title}"))
-    c.setFont("Vazirmatn-Bold", 9.5)
+    c.setFont(MATH_FONT_BOLD, 9.5)
     c.setFillColor(COLOR_GOLD_LIGHT)
     c.drawString(margin + 18, banner_y + 28, fa("✦ طراحی هوشمند ✦"))
     return banner_y - 14
@@ -856,18 +928,16 @@ def draw_info_card(c, top_y, school_name="آموزشگاه"):
     draw_rounded_box(c, margin, y_card, W - 2 * margin, card_h, r=10,
                      fill_color=COLOR_LIGHT_BG, stroke_color=COLOR_BORDER, line_width=0.8)
     c.setFillColor(COLOR_PRIMARY)
-    c.setFont("Vazirmatn-Bold", 10)
+    c.setFont(MATH_FONT_BOLD, 10)
     c.drawRightString(W - margin - 14, y_card + 35, fa(f"نام آموزشگاه: {school_name}"))
     c.setFillColor(COLOR_TEXT)
-    c.setFont("Vazirmatn-Regular", 10)
+    c.setFont(MATH_FONT_REG, 10)
     c.drawString(margin + 14, y_card + 35, fa("نام و نام خانوادگی: .............................."))
-    c.setFont("Vazirmatn-Regular", 9.5)
+    c.setFont(MATH_FONT_REG, 9.5)
     c.drawRightString(W - margin - 14, y_card + 13, fa("تاریخ آزمون: ....... / ....... / ۱۴۰"))
     c.drawCentredString(W / 2, y_card + 13, fa("کلاس: ................"))
     c.drawString(margin + 14, y_card + 13, fa("نمره: .................."))
     return y_card - 18
-
-# ---------------- PDF: بلوک سوال ----------------
 
 def draw_question_block(c, y, idx, q_text, options):
     W, H = A4
@@ -876,29 +946,25 @@ def draw_question_block(c, y, idx, q_text, options):
     left_x = margin
     inner_w = W - 2 * margin
 
-    # اندازه سوال
-    q_lines = wrap_mixed_lines(q_text, "Vazirmatn-Bold", 10.8, inner_w - 52, c)
+    q_lines = wrap_mixed_lines(q_text, MATH_FONT_BOLD, 10.8, inner_w - 52, c)
     q_line_heights = [line_height_for(l, 10.8) for l in q_lines]
     q_block_h = sum(q_line_heights) + 14
 
-    # گزینه‌ها
     col_gap = 16
     col_w = (inner_w - col_gap) / 2
     text_max_w = col_w - 42
-    opt_lines_list = [wrap_mixed_lines(opt, "Vazirmatn-Regular", 10, text_max_w, c) for opt in options]
+    opt_lines_list = [wrap_mixed_lines(opt, MATH_FONT_REG, 10, text_max_w, c) for opt in options]
     opt_heights_list = [[line_height_for(l, 10) for l in ol] for ol in opt_lines_list]
 
-    # تعداد خطوط برای تشخیص دوستونه
     max_nlines = max(len(ol) for ol in opt_lines_list)
     two_col_mode = max_nlines <= 2
 
-    # ارتفاع بخش گزینه‌ها
     if two_col_mode:
-        row1 = max(sum(opt_heights_list[0]), sum(opt_heights_list[1])) + 6
-        row2 = max(sum(opt_heights_list[2]), sum(opt_heights_list[3])) + 6
+        row1 = max(sum(opt_heights_list[0]), sum(opt_heights_list[1])) + 10
+        row2 = max(sum(opt_heights_list[2]), sum(opt_heights_list[3])) + 10
         opt_area_h = row1 + row2 + 8
     else:
-        opt_area_h = sum(sum(hs) + 6 for hs in opt_heights_list) + 8
+        opt_area_h = sum(sum(hs) + 10 for hs in opt_heights_list) + 8
 
     total_h = q_block_h + opt_area_h + 14
     if y - total_h < 65:
@@ -909,16 +975,17 @@ def draw_question_block(c, y, idx, q_text, options):
     draw_rounded_box(c, left_x, y - total_h, inner_w, total_h, r=10,
                      fill_color=COLOR_WHITE, stroke_color=COLOR_BORDER, line_width=0.7)
 
-    # شماره سوال
+    # شماره سوال در دایره
     cx = right_x - 18; cy = y - 19
     c.setFillColor(COLOR_PRIMARY); c.circle(cx, cy, 11, stroke=0, fill=1)
-    c.setFillColor(COLOR_WHITE); c.setFont("Vazirmatn-Bold", 10.5)
+    c.setFillColor(COLOR_WHITE); c.setFont(MATH_FONT_BOLD, 10.5)
     c.drawCentredString(cx, cy - 3.5, fa(str(idx)))
 
-    # متن سوال
-    ty = y - 16
+    # متن سوال (مرکز عمودی هر خط)
+    ty = y - 12
     for line, lh in zip(q_lines, q_line_heights):
-        draw_mixed_line(c, right_x - 38, ty, line, "Vazirmatn-Bold", 10.8)
+        y_center = ty - lh / 2
+        draw_mixed_line(c, right_x - 38, y_center, line, MATH_FONT_BOLD, 10.8)
         ty -= lh
 
     # گزینه‌ها
@@ -927,32 +994,34 @@ def draw_question_block(c, y, idx, q_text, options):
         bx_r = right_x - 6 - col_w
         bx_l = left_x + 6
         for row_opts in ([0, 1], [2, 3]):
-            row_h = max(sum(opt_heights_list[row_opts[0]]), sum(opt_heights_list[row_opts[1]])) + 6
+            row_h = max(sum(opt_heights_list[row_opts[0]]), sum(opt_heights_list[row_opts[1]])) + 10
             row_y = ty - row_h
             for col_i, opt_i in enumerate(row_opts):
                 bx = bx_r if col_i == 0 else bx_l
                 draw_rounded_box(c, bx, row_y, col_w, row_h - 2, r=7,
                                  fill_color=COLOR_BLUE_BG, stroke_color=COLOR_BLUE_BORDER, line_width=0.7)
-                # نشان حرف گزینه
                 badge_cx = bx + col_w - 17
                 badge_cy = row_y + (row_h - 2) / 2
                 c.setFillColor(COLOR_ACCENT); c.circle(badge_cx, badge_cy, 9, stroke=0, fill=1)
-                c.setFillColor(COLOR_WHITE); c.setFont("Vazirmatn-Bold", 9.5)
+                c.setFillColor(COLOR_WHITE); c.setFont(MATH_FONT_BOLD, 9.5)
                 c.drawCentredString(badge_cx, badge_cy - 3.2, fa(OPTION_LETTERS[opt_i]))
-                # متن گزینه
+
                 lines = opt_lines_list[opt_i]
                 hs = opt_heights_list[opt_i]
                 total_lh = sum(hs)
-                cur_y_top = row_y + ((row_h - 2) + total_lh) / 2 - 4
-                ly = cur_y_top
+                # مرکز عمودی واقعی کادر:
+                box_center_y = row_y + (row_h - 2) / 2
+                cur_top = box_center_y + total_lh / 2
+                ly = cur_top
                 for line, lh in zip(lines, hs):
-                    draw_mixed_line(c, bx + col_w - 32, ly, line, "Vazirmatn-Regular", 10)
+                    y_center = ly - lh / 2
+                    draw_mixed_line(c, bx + col_w - 32, y_center, line, MATH_FONT_REG, 10)
                     ly -= lh
             ty -= row_h + 6
     else:
         for opt_i, lines in enumerate(opt_lines_list):
             hs = opt_heights_list[opt_i]
-            box_h = sum(hs) + 8
+            box_h = sum(hs) + 10
             bx = left_x + 6
             bw = inner_w - 12
             box_y = ty - box_h
@@ -961,18 +1030,18 @@ def draw_question_block(c, y, idx, q_text, options):
             badge_cx = bx + bw - 17
             badge_cy = box_y + (box_h - 2) / 2
             c.setFillColor(COLOR_ACCENT); c.circle(badge_cx, badge_cy, 9, stroke=0, fill=1)
-            c.setFillColor(COLOR_WHITE); c.setFont("Vazirmatn-Bold", 9.5)
+            c.setFillColor(COLOR_WHITE); c.setFont(MATH_FONT_BOLD, 9.5)
             c.drawCentredString(badge_cx, badge_cy - 3.2, fa(OPTION_LETTERS[opt_i]))
             total_lh = sum(hs)
-            cur_y_top = box_y + ((box_h - 2) + total_lh) / 2 - 4
-            ly = cur_y_top
+            box_center_y = box_y + (box_h - 2) / 2
+            cur_top = box_center_y + total_lh / 2
+            ly = cur_top
             for line, lh in zip(lines, hs):
-                draw_mixed_line(c, bx + bw - 32, ly, line, "Vazirmatn-Regular", 10)
+                y_center = ly - lh / 2
+                draw_mixed_line(c, bx + bw - 32, y_center, line, MATH_FONT_REG, 10)
                 ly -= lh
             ty -= box_h + 4
     return y - total_h - 12
-
-# ---------------- PDF: پاسخنامه ----------------
 
 def draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title, school_name="آموزشگاه"):
     W, H = A4
@@ -983,7 +1052,7 @@ def draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title
     c.showPage()
     y = draw_page_header(c, f"{subject_label} - پاسخنامه", grade_label, chapter_title)
     y = draw_info_card(c, y, school_name)
-    c.setFillColor(COLOR_PRIMARY); c.setFont("Vazirmatn-Bold", 12.5)
+    c.setFillColor(COLOR_PRIMARY); c.setFont(MATH_FONT_BOLD, 12.5)
     c.drawRightString(right_x, y - 10, fa("جدول کلید پاسخ‌ها"))
     c.setStrokeColor(COLOR_GOLD); c.setLineWidth(1.5)
     c.line(right_x - 120, y - 15, right_x, y - 15)
@@ -997,9 +1066,9 @@ def draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title
         cy = y - row * (cell_h + cell_gap) - cell_h
         draw_rounded_box(c, x, cy, cell_w, cell_h, r=6,
                          fill_color=COLOR_GREEN_BG, stroke_color=COLOR_GREEN_BORDER, line_width=0.8)
-        c.setFillColor(COLOR_MUTED); c.setFont("Vazirmatn-Regular", 8.5)
+        c.setFillColor(COLOR_MUTED); c.setFont(MATH_FONT_REG, 8.5)
         c.drawRightString(x + cell_w - 6, cy + 9, fa(f"سوال {i+1}"))
-        c.setFillColor(COLOR_GREEN); c.setFont("Vazirmatn-Bold", 11.5)
+        c.setFillColor(COLOR_GREEN); c.setFont(MATH_FONT_BOLD, 11.5)
         c.drawCentredString(x + cell_w / 2, cy + 8, fa(OPTION_LETTERS[q["answer"]]))
     rows_used = (len(questions) + cols - 1) // cols
     y -= rows_used * (cell_h + cell_gap) + 24
@@ -1007,29 +1076,29 @@ def draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title
     if y < 130:
         c.showPage()
         y = draw_page_header(c, f"{subject_label} - پاسخ تشریحی", grade_label, chapter_title) - 10
-    c.setFillColor(COLOR_PRIMARY); c.setFont("Vazirmatn-Bold", 12.5)
+    c.setFillColor(COLOR_PRIMARY); c.setFont(MATH_FONT_BOLD, 12.5)
     c.drawRightString(right_x, y - 10, fa("پاسخنامه تشریحی"))
     c.setStrokeColor(COLOR_GOLD); c.setLineWidth(1.5)
     c.line(right_x - 120, y - 15, right_x, y - 15)
     y -= 30
 
     for i, q in enumerate(questions, 1):
-        q_lines = wrap_mixed_lines(q["q"], "Vazirmatn-Bold", 10.2, inner_w - 54, c)
+        q_lines = wrap_mixed_lines(q["q"], MATH_FONT_BOLD, 10.2, inner_w - 54, c)
         q_hs = [line_height_for(l, 10.2) for l in q_lines]
         q_h = sum(q_hs)
 
         ans_text = q["options"][q["answer"]]
         ans_line = f"گزینه صحیح: {OPTION_LETTERS[q['answer']]}) {ans_text}"
-        ans_lines = wrap_mixed_lines(ans_line, "Vazirmatn-Bold", 9.8, inner_w - 54, c)
+        ans_lines = wrap_mixed_lines(ans_line, MATH_FONT_BOLD, 9.8, inner_w - 54, c)
         ans_hs = [line_height_for(l, 9.8) for l in ans_lines]
         ans_h = sum(ans_hs)
 
         explain = q.get("explain", "")
-        exp_lines = wrap_mixed_lines(explain, "Vazirmatn-Regular", 9.2, inner_w - 54, c) if explain else []
+        exp_lines = wrap_mixed_lines(explain, MATH_FONT_REG, 9.2, inner_w - 54, c) if explain else []
         exp_hs = [line_height_for(l, 9.2) for l in exp_lines]
         exp_h = sum(exp_hs)
 
-        card_h = max(q_h + 14, 34) + ans_h + 12 + (exp_h + 10 if exp_lines else 0) + 14
+        card_h = max(q_h + 14, 34) + ans_h + 14 + (exp_h + 10 if exp_lines else 0) + 14
         if y - card_h < 70:
             c.showPage()
             y = draw_page_header(c, f"{subject_label} - پاسخ تشریحی", grade_label, chapter_title) - 10
@@ -1039,31 +1108,34 @@ def draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title
                          fill_color=COLOR_LIGHT_BG, stroke_color=COLOR_BORDER, line_width=0.7)
         cx = right_x - 16; cy = y - 17
         c.setFillColor(COLOR_PRIMARY); c.circle(cx, cy, 9.5, stroke=0, fill=1)
-        c.setFillColor(COLOR_WHITE); c.setFont("Vazirmatn-Bold", 9.5)
+        c.setFillColor(COLOR_WHITE); c.setFont(MATH_FONT_BOLD, 9.5)
         c.drawCentredString(cx, cy - 3.2, fa(str(i)))
 
-        ty = y - 14
+        ty = y - 12
         for line, lh in zip(q_lines, q_hs):
-            draw_mixed_line(c, right_x - 34, ty, line, "Vazirmatn-Bold", 10.2)
+            y_center = ty - lh / 2
+            draw_mixed_line(c, right_x - 34, y_center, line, MATH_FONT_BOLD, 10.2)
             ty -= lh
         ty -= 4
 
         ans_box_h = ans_h + 10
         draw_rounded_box(c, left_x + 10, ty - ans_box_h, inner_w - 20, ans_box_h, r=6,
                          fill_color=COLOR_GREEN_BG, stroke_color=COLOR_GREEN_BORDER, line_width=0.7)
-        ly = ty - 11
+        ly = ty - 4
         for line, lh in zip(ans_lines, ans_hs):
-            draw_mixed_line(c, right_x - 18, ly, line, "Vazirmatn-Bold", 9.8)
+            y_center = ly - lh / 2
+            draw_mixed_line(c, right_x - 18, y_center, line, MATH_FONT_BOLD, 9.8, color=COLOR_GREEN)
             ly -= lh
         ty -= ans_box_h + 6
 
         if exp_lines:
             c.setFillColor(COLOR_MUTED)
-            ly = ty - 2
+            ly = ty - 4
             for idx_l, (line, lh) in enumerate(zip(exp_lines, exp_hs)):
-                if idx_l == 0 and line and line[0][0] == "word":
+                if idx_l == 0:
                     line = [("word", "توضیح:")] + list(line)
-                draw_mixed_line(c, right_x - 18, ly, line, "Vazirmatn-Regular", 9.2)
+                y_center = ly - lh / 2
+                draw_mixed_line(c, right_x - 18, y_center, line, MATH_FONT_REG, 9.2, color=COLOR_MUTED)
                 ly -= lh
             ty = ly
 
@@ -1077,7 +1149,7 @@ def create_quiz_pdf(out_path, grade_label, subject_label, chapter_title, questio
     y = H - 28
     y = draw_page_header(c, subject_label, grade_label, chapter_title)
     y = draw_info_card(c, y, school_name)
-    c.setFillColor(COLOR_MUTED); c.setFont("Vazirmatn-Regular", 9)
+    c.setFillColor(COLOR_MUTED); c.setFont(MATH_FONT_REG, 9)
     c.drawRightString(W - 40, y - 4, fa("توجه: گزینه صحیح هر سوال را با دقت انتخاب کنید."))
     y -= 22
     for i, q in enumerate(questions, 1):
@@ -1086,11 +1158,10 @@ def create_quiz_pdf(out_path, grade_label, subject_label, chapter_title, questio
     c.save()
     return out_path
 
-# ---------------- پیام‌های تلگرام با ریاضی خواناتر ----------------
+# ---------------- پیام‌های تلگرام ----------------
 
 def tg_math_text(text):
     s = normalize_math_text(str(text or ""))
-    # برای تلگرام: از \u2066 ... \u2069 برای ایزوله کردن عبارت‌های ریاضی
     def repl(m):
         return "\u2066" + to_fa_digits(m.group(0)) + "\u2069"
     s = MATH_TOKEN_PAT.sub(repl, s)
@@ -1144,7 +1215,7 @@ async def menu_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "• 🔢 محتوای یک صفحه خاص: شماره صفحه PDF را وارد کنید.\n"
         "• 🏠 منوی اصلی: ریست و بازگشت به همین منو.\n"
         "• /start: ریست کامل.\n\n"
-        "کسرها، اعداد مخلوط، رادیکال و علامت‌های ریاضی در PDF و HTML به‌شکل استاندارد نمایش داده می‌شوند."
+        "کسرها، اعداد مخلوط و علامت‌های ریاضی در PDF و HTML به‌شکل استاندارد کتاب درسی نمایش داده می‌شوند."
     )
     await update.message.reply_text(txt, reply_markup=main_menu_keyboard(update.effective_user.id))
 

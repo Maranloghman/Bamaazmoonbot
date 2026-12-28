@@ -32,20 +32,22 @@ from telegram.ext import (
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
+GROQ_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 ADMIN_ID = os.environ.get("ADMIN_ID", "").strip()
 GH_TOKEN = os.environ.get("GH_TOKEN", "").strip()
 GH_REPO = os.environ.get("GH_REPO", "Maranloghman/Bamaazmoonbot").strip()
 
 genai.configure(api_key=GEMINI_KEY)
 
-# لیست مدل‌ها (اول مدل تنظیم‌شده، بعد پشتیبان‌ها)
 MODEL_CANDIDATES = []
 _env_model = os.environ.get("GEMINI_MODEL", "").strip()
 if _env_model:
     MODEL_CANDIDATES.append(_env_model)
-for _m in ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"]:
+for _m in ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-2.5-flash"]:
     if _m not in MODEL_CANDIDATES:
         MODEL_CANDIDATES.append(_m)
+
+GROQ_MODELS = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
 
 os.makedirs("cache", exist_ok=True)
 
@@ -63,8 +65,8 @@ CHAPTERS_PRECOMPUTED = None
 FONTS_REGISTERED = False
 RUNTIME_SETTINGS = {"school_name": "آموزشگاه"}
 
-LAST_AI_CALL = 0.0
 AI_CACHE = {}
+LAST_AI_CALL = 0.0
 
 FONT_REG = "cache/Vazirmatn-Regular.ttf"
 FONT_BOLD = "cache/Vazirmatn-Bold.ttf"
@@ -183,46 +185,78 @@ def get_book_data(book_id):
         "pages": data.get("pages", []),
     }
 
-# ---------------- فراخوانی مقاوم هوش مصنوعی ----------------
+# ---------------- هوش مصنوعی با پشتیبان Groq ----------------
 
-def call_gemini(prompt: str) -> str:
-    global LAST_AI_CALL
-    cache_key = str(hash(prompt))
-    if cache_key in AI_CACHE:
-        return AI_CACHE[cache_key]
+def call_groq(prompt: str) -> str:
+    if not GROQ_KEY:
+        raise Exception("GROQ_API_KEY تنظیم نشده")
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {GROQ_KEY}",
+        "Content-Type": "application/json",
+    }
+    for model_name in GROQ_MODELS:
+        try:
+            payload = {
+                "model": model_name,
+                "messages": [
+                    {"role": "system", "content": "تو یک دستیار آموزشی دقیق هستی. فقط خروجی خواسته شده را بده."},
+                    {"role": "user", "content": prompt},
+                ],
+                "temperature": 0.4,
+                "max_tokens": 1500,
+            }
+            r = requests.post(url, headers=headers, json=payload, timeout=60)
+            if r.status_code == 200:
+                data = r.json()
+                txt = data["choices"][0]["message"]["content"].strip()
+                if txt:
+                    return txt
+            else:
+                print("Groq error:", r.status_code, r.text[:200])
+        except Exception as e:
+            print("Groq exception:", e)
+    raise Exception("Groq هم جواب نداد")
 
-    # فاصله حداقلی ۱۲ ثانیه بین درخواست‌ها
-    now = time.time()
-    wait_s = 12 - (now - LAST_AI_CALL)
-    if wait_s > 0:
-        time.sleep(wait_s)
-    LAST_AI_CALL = time.time()
-
+def call_gemini_once(prompt: str) -> str:
     last_err = None
     for model_name in MODEL_CANDIDATES:
         try:
             m = genai.GenerativeModel(model_name)
             resp = m.generate_content(
                 prompt,
-                generation_config={"temperature": 0.4, "max_output_tokens": 1000},
-                request_options={"timeout": 90},
+                generation_config={"temperature": 0.4, "max_output_tokens": 1200},
+                request_options={"timeout": 45},
             )
             txt = (resp.text or "").strip()
             if txt:
-                AI_CACHE[cache_key] = txt
                 return txt
         except Exception as e:
             last_err = e
-            err = str(e)
-            if "429" in err or "504" in err or "Deadline" in err:
-                time.sleep(5)
-                continue
-            elif "404" in err:
-                continue
-            else:
-                time.sleep(3)
-                continue
-    raise last_err if last_err else Exception("پاسخی از هوش مصنوعی دریافت نشد")
+            print("Gemini error:", model_name, str(e)[:150])
+    raise last_err if last_err else Exception("Gemini جواب نداد")
+
+def call_ai(prompt: str) -> str:
+    global LAST_AI_CALL
+    cache_key = str(hash(prompt))
+    if cache_key in AI_CACHE:
+        return AI_CACHE[cache_key]
+
+    now = time.time()
+    wait_s = 3 - (now - LAST_AI_CALL)
+    if wait_s > 0:
+        time.sleep(wait_s)
+    LAST_AI_CALL = time.time()
+
+    try:
+        txt = call_gemini_once(prompt)
+        AI_CACHE[cache_key] = txt
+        return txt
+    except Exception as e:
+        print("Gemini failed, switching to Groq...", str(e)[:150])
+        txt = call_groq(prompt)
+        AI_CACHE[cache_key] = txt
+        return txt
 
 def generate_questions(grade, book_title, chapter_title, chapter_text, n):
     snippet = chapter_text[:5000]
@@ -237,7 +271,7 @@ def generate_questions(grade, book_title, chapter_title, chapter_text, n):
 متن:
 {snippet}
 """
-    raw = call_gemini(prompt)
+    raw = call_ai(prompt)
     raw = re.sub(r"^```(?:json)?|```$", "", raw, flags=re.MULTILINE).strip()
     m = re.search(r"\[.*\]", raw, re.S)
     if m:
@@ -267,7 +301,7 @@ def generate_summary(grade, book_title, title, text):
 متن:
 {snippet}
 """
-    return call_gemini(prompt)
+    return call_ai(prompt)
 
 # ---------------- طراحی PDF ----------------
 
@@ -628,8 +662,7 @@ async def menu_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "• 📚 انتخاب کتاب و فصل: پایه، درس و فصل را انتخاب و آزمون تعاملی یا PDF بسازید.\n"
         "• 🔢 محتوای یک صفحه خاص: شماره صفحه PDF را وارد کنید.\n"
         "• 🏠 منوی اصلی: ریست و بازگشت به همین منو.\n"
-        "• /start: ریست کامل.\n\n"
-        "نکته: برای جلوگیری از محدودیت هوش مصنوعی، بین هر درخواست کمی صبر کنید."
+        "• /start: ریست کامل."
     )
     await update.message.reply_text(txt, reply_markup=main_menu_keyboard(update.effective_user.id))
 
@@ -760,8 +793,8 @@ async def start_interactive_chapter(update: Update, ctx: ContextTypes.DEFAULT_TY
     ch = data["chapters"][idx]
     try:
         qs = await asyncio.to_thread(generate_questions, grade, SUBJECTS[subj_key]["label"], ch["title"], ch["text"], 5)
-    except Exception:
-        await q.edit_message_text("⏳ سرور هوش مصنوعی موقتاً شلوغ است. لطفاً حدود ۳۰ ثانیه صبر کنید و از منوی پایین دوباره امتحان کنید.")
+    except Exception as e:
+        await q.edit_message_text(f"خطا در تولید سوال: {str(e)[:100]}")
         return
     if not qs:
         await q.edit_message_text("سوالی ساخته نشد.")
@@ -842,8 +875,8 @@ async def on_summary_chapter(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ch = data["chapters"][idx]
     try:
         summary = await asyncio.to_thread(generate_summary, grade, SUBJECTS[subj_key]["label"], ch["title"], ch["text"])
-    except Exception:
-        await q.edit_message_text("⏳ سرور هوش مصنوعی موقتاً شلوغ است. لطفاً حدود ۳۰ ثانیه صبر کنید و دوباره تلاش کنید.")
+    except Exception as e:
+        await q.edit_message_text(f"خطا در خلاصه: {str(e)[:100]}")
         return
     await q.edit_message_text(f"📝 خلاصه «{ch['title']}»:")
     await update.effective_chat.send_message(summary[:4000])
@@ -934,8 +967,8 @@ async def on_page_action(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("در حال ساخت آزمون تعاملی برای این صفحه... ⏳")
         try:
             qs = await asyncio.to_thread(generate_questions, grade, SUBJECTS[subj_key]["label"], info["label"], info["text"], 3)
-        except Exception:
-            await q.edit_message_text("⏳ سرور هوش مصنوعی موقتاً شلوغ است. لطفاً حدود ۳۰ ثانیه صبر کنید و دوباره تلاش کنید.")
+        except Exception as e:
+            await q.edit_message_text(f"خطا: {str(e)[:100]}")
             return
         if not qs:
             await q.edit_message_text("سوالی ساخته نشد.")
@@ -946,8 +979,8 @@ async def on_page_action(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("در حال آماده‌سازی خلاصه... ⏳")
         try:
             summary = await asyncio.to_thread(generate_summary, grade, SUBJECTS[subj_key]["label"], info["label"], info["text"])
-        except Exception:
-            await q.edit_message_text("⏳ سرور هوش مصنوعی موقتاً شلوغ است. لطفاً حدود ۳۰ ثانیه صبر کنید و دوباره تلاش کنید.")
+        except Exception as e:
+            await q.edit_message_text(f"خطا: {str(e)[:100]}")
             return
         await q.edit_message_text(f"📝 خلاصه {info['label']}:")
         await update.effective_chat.send_message(summary[:4000])
@@ -967,8 +1000,8 @@ async def on_count(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ch = data["chapters"][idx]
     try:
         qs = await asyncio.to_thread(generate_questions, grade, SUBJECTS[subj_key]["label"], ch["title"], ch["text"], n)
-    except Exception:
-        await q.edit_message_text("⏳ سرور هوش مصنوعی موقتاً شلوغ است. لطفاً حدود ۳۰ ثانیه صبر کنید و دوباره تلاش کنید.")
+    except Exception as e:
+        await q.edit_message_text(f"خطا: {str(e)[:100]}")
         return
     if not qs:
         await q.edit_message_text("سوالی تولید نشد.")
@@ -1027,7 +1060,7 @@ async def admin_panel_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             f"• کتاب‌ها در کش: {len(books)}\n"
             f"• کتاب‌های دارای فصل: {len(chapters)}\n"
             f"• نام آموزشگاه: {RUNTIME_SETTINGS['school_name']}\n"
-            f"• مدل‌ها: {', '.join(MODEL_CANDIDATES[:2])}"
+            f"• پشتیبان Groq: {'فعال ✅' if GROQ_KEY else 'غیرفعال ❌'}"
         )
         await q.edit_message_text(txt, reply_markup=InlineKeyboardMarkup(kb_back))
     elif q.data == "admin_school":

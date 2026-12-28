@@ -2,6 +2,7 @@ import os
 import re
 import json
 import gzip
+import html
 import time
 import asyncio
 import requests
@@ -43,15 +44,15 @@ MODEL_CANDIDATES = []
 _env_model = os.environ.get("GEMINI_MODEL", "").strip()
 if _env_model:
     MODEL_CANDIDATES.append(_env_model)
-for _m in ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-2.5-flash"]:
+for _m in ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.0-flash"]:
     if _m not in MODEL_CANDIDATES:
         MODEL_CANDIDATES.append(_m)
 
 GROQ_MODELS = [
-    "openai/gpt-oss-120b",
-    "qwen/qwen3.6-27b",
     "llama-3.3-70b-versatile",
     "llama-3.1-8b-instant",
+    "openai/gpt-oss-120b",
+    "qwen/qwen3.6-27b",
 ]
 
 os.makedirs("cache", exist_ok=True)
@@ -190,7 +191,7 @@ def get_book_data(book_id):
         "pages": data.get("pages", []),
     }
 
-# ---------------- هوش مصنوعی با پشتیبان Groq ----------------
+# ---------------- هوش مصنوعی ----------------
 
 def call_groq(prompt: str) -> str:
     if not GROQ_KEY:
@@ -218,7 +219,7 @@ def call_groq(prompt: str) -> str:
                 if txt:
                     return txt
             else:
-                print("Groq error:", r.status_code, r.text[:200])
+                print("Groq error:", model_name, r.status_code, r.text[:200])
         except Exception as e:
             print("Groq exception:", e)
     raise Exception("Groq هم جواب نداد")
@@ -263,6 +264,15 @@ def call_ai(prompt: str) -> str:
         AI_CACHE[cache_key] = txt
         return txt
 
+def extract_json_obj(raw: str):
+    raw = raw.strip()
+    raw = re.sub(r"^```(?:json)?|```$", "", raw, flags=re.MULTILINE).strip()
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        raw = raw[start:end+1]
+    return json.loads(raw)
+
 def generate_questions(grade, book_title, chapter_title, chapter_text, n):
     snippet = chapter_text[:5000]
     prompt = f"""تو یک معلم {GRADE_NAMES.get(grade, str(grade))} هستی.
@@ -297,16 +307,261 @@ def generate_questions(grade, book_title, chapter_title, chapter_text, n):
             valid.append(q)
     return valid[:n]
 
-def generate_summary(grade, book_title, title, text):
+def generate_summary_data(grade, book_title, title, text):
     snippet = text[:4500]
     prompt = f"""تو یک معلم {GRADE_NAMES.get(grade, str(grade))} هستی.
-از متن زیر (کتاب «{book_title}»، بخش «{title}») یک خلاصه کوتاه و ۵ نکته کلیدی بنویس.
-در انتها ۳ سوال کوتاه برای خودآزمایی با جواب مخفی بگذار.
-فارسی روان و ساده، حداکثر ۱۸۰ کلمه.
+از متن زیر (کتاب «{book_title}»، بخش «{title}») یک خلاصه کوتاه، ۵ نکته کلیدی و ۳ سوال خودآزمایی با جواب بساز.
+فارسی روان و ساده، مناسب دانش‌آموز {GRADE_NAMES.get(grade, str(grade))}.
+خروجی فقط JSON معتبر باشد، بدون ``` و توضیح اضافه، دقیقاً به این شکل:
+{{
+  "summary": "متن خلاصه کوتاه...",
+  "key_points": ["نکته ۱", "نکته ۲", "نکته ۳", "نکته ۴", "نکته ۵"],
+  "self_test": [
+    {{"q": "سوال ۱", "a": "جواب ۱"}},
+    {{"q": "سوال ۲", "a": "جواب ۲"}},
+    {{"q": "سوال ۳", "a": "جواب ۳"}}
+  ]
+}}
 متن:
 {snippet}
 """
-    return call_ai(prompt)
+    raw = call_ai(prompt)
+    try:
+        data = extract_json_obj(raw)
+        return {
+            "summary": str(data.get("summary", "")).strip(),
+            "key_points": [str(x).strip() for x in data.get("key_points", [])][:7],
+            "self_test": [
+                {"q": str(item.get("q", "")).strip(), "a": str(item.get("a", "")).strip()}
+                for item in data.get("self_test", [])
+                if isinstance(item, dict) and item.get("q")
+            ][:5],
+        }
+    except Exception as e:
+        print("Summary JSON parse error:", e)
+        return {
+            "summary": raw[:800],
+            "key_points": [],
+            "self_test": [],
+        }
+
+# ---------------- ساخت HTML خلاصه ----------------
+
+def create_summary_html(out_path, grade_label, subject_label, title, data):
+    summary = html.escape(data.get("summary", ""))
+    key_points = data.get("key_points", [])
+    self_test = data.get("self_test", [])
+
+    points_html = ""
+    for i, pt in enumerate(key_points, 1):
+        points_html += f"""
+            <li>
+                <span class="point-num">{to_fa_digits(i)}</span>
+                <div class="point-text">{html.escape(pt)}</div>
+            </li>
+        """
+
+    quiz_html = ""
+    for i, item in enumerate(self_test, 1):
+        quiz_html += f"""
+        <details class="quiz-item">
+            <summary>{to_fa_digits(i)}. {html.escape(item.get('q',''))}</summary>
+            <div class="answer">✅ {html.escape(item.get('a',''))}</div>
+        </details>
+        """
+
+    full_title = html.escape(f"{subject_label} - {grade_label} - {title}")
+
+    html_content = f"""<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{full_title}</title>
+    <link href="https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/Vazirmatn-font-face.css" rel="stylesheet" type="text/css" />
+    <style>
+        :root {{
+            --primary: #1E3A8A;
+            --accent: #2563EB;
+            --gold: #D97706;
+            --gold-light: #FEF3C7;
+            --green: #059669;
+            --green-bg: #ECFDF5;
+            --green-border: #A7F3D0;
+            --bg: #F1F5F9;
+            --card: #FFFFFF;
+            --text: #1E293B;
+            --muted: #64748B;
+            --border: #CBD5E1;
+        }}
+        * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+        body {{
+            font-family: 'Vazirmatn', Tahoma, sans-serif;
+            background-color: var(--bg);
+            color: var(--text);
+            line-height: 1.9;
+            padding: 16px;
+        }}
+        .container {{ max-width: 720px; margin: 0 auto; }}
+        .header {{
+            background: linear-gradient(135deg, var(--primary), var(--accent));
+            color: #fff;
+            border-radius: 16px;
+            padding: 22px 20px;
+            margin-bottom: 20px;
+            position: relative;
+            overflow: hidden;
+            box-shadow: 0 8px 20px rgba(30, 58, 138, 0.25);
+        }}
+        .header::before {{
+            content: "";
+            position: absolute;
+            right: 0; top: 0; bottom: 0;
+            width: 10px;
+            background-color: var(--gold);
+        }}
+        .header h1 {{ font-size: 1.25rem; margin-bottom: 6px; }}
+        .header p {{ font-size: 0.9rem; color: #DBEAFE; }}
+        .badge {{
+            display: inline-block;
+            background: var(--gold-light);
+            color: var(--gold);
+            font-size: 0.75rem;
+            font-weight: bold;
+            padding: 3px 10px;
+            border-radius: 20px;
+            margin-top: 8px;
+        }}
+        .card {{
+            background: var(--card);
+            border-radius: 14px;
+            padding: 18px;
+            margin-bottom: 18px;
+            border: 1px solid var(--border);
+            box-shadow: 0 3px 10px rgba(0, 0, 0, 0.03);
+        }}
+        .section-title {{
+            font-size: 1.05rem;
+            color: var(--primary);
+            margin-bottom: 12px;
+            padding-bottom: 8px;
+            border-bottom: 2px solid var(--gold);
+            display: inline-block;
+        }}
+        .summary-text {{ font-size: 0.96rem; text-align: justify; }}
+        .key-points {{ list-style: none; }}
+        .key-points li {{
+            display: flex;
+            align-items: flex-start;
+            gap: 12px;
+            background: #F8FAFC;
+            border-radius: 10px;
+            padding: 10px 12px;
+            margin-bottom: 8px;
+            border: 1px solid #E2E8F0;
+        }}
+        .point-num {{
+            background: var(--accent);
+            color: #fff;
+            min-width: 26px;
+            height: 26px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.85rem;
+            font-weight: bold;
+            margin-top: 3px;
+        }}
+        details.quiz-item {{
+            background: #F8FAFC;
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            margin-bottom: 10px;
+            overflow: hidden;
+        }}
+        details.quiz-item[open] {{
+            background: var(--green-bg);
+            border-color: var(--green-border);
+        }}
+        details.quiz-item summary {{
+            cursor: pointer;
+            padding: 13px 15px;
+            font-weight: bold;
+            font-size: 0.95rem;
+            list-style: none;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }}
+        details.quiz-item summary::-webkit-details-marker {{ display: none; }}
+        details.quiz-item summary::after {{
+            content: "مشاهده جواب 👇";
+            font-size: 0.75rem;
+            color: var(--accent);
+            background: #EFF6FF;
+            padding: 3px 9px;
+            border-radius: 15px;
+            white-space: nowrap;
+        }}
+        details.quiz-item[open] summary::after {{
+            content: "بستن جواب 👆";
+            color: var(--green);
+            background: #D1FAE5;
+        }}
+        .answer {{
+            padding: 10px 15px 14px 15px;
+            font-size: 0.92rem;
+            color: #065F46;
+            border-top: 1px dashed var(--green-border);
+        }}
+        .footer-note {{
+            text-align: center;
+            color: var(--muted);
+            font-size: 0.8rem;
+            margin-top: 10px;
+        }}
+    </style>
+</head>
+<body>
+<div class="container">
+    <div class="header">
+        <h1>📘 {html.escape(subject_label)} - {html.escape(title)}</h1>
+        <p>{html.escape(grade_label)}</p>
+        <span class="badge">✦ طراحی هوشمند ✦</span>
+    </div>
+
+    <div class="card">
+        <h2 class="section-title">📝 خلاصهٔ کوتاه</h2>
+        <p class="summary-text">{summary}</p>
+    </div>
+"""
+
+    if points_html:
+        html_content += f"""
+    <div class="card">
+        <h2 class="section-title">💡 نکات کلیدی</h2>
+        <ul class="key-points">{points_html}</ul>
+    </div>
+"""
+
+    if quiz_html:
+        html_content += f"""
+    <div class="card">
+        <h2 class="section-title">❓ سوالات خودآزمایی</h2>
+        {quiz_html}
+    </div>
+"""
+
+    html_content += """
+    <p class="footer-note">ربات هوشمند طراحی سوال | برای مشاهده جواب هر سوال روی آن بزنید</p>
+</div>
+</body>
+</html>
+"""
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(html_content)
+    return out_path
 
 # ---------------- طراحی PDF ----------------
 
@@ -667,7 +922,8 @@ async def menu_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "• 📚 انتخاب کتاب و فصل: پایه، درس و فصل را انتخاب و آزمون تعاملی یا PDF بسازید.\n"
         "• 🔢 محتوای یک صفحه خاص: شماره صفحه PDF را وارد کنید.\n"
         "• 🏠 منوی اصلی: ریست و بازگشت به همین منو.\n"
-        "• /start: ریست کامل."
+        "• /start: ریست کامل.\n\n"
+        "برای خلاصه هر فصل یا صفحه، گزینه «📝 خلاصه و نکات کلیدی» را بزنید تا فایل HTML تعاملی ارسال شود."
     )
     await update.message.reply_text(txt, reply_markup=main_menu_keyboard(update.effective_user.id))
 
@@ -745,7 +1001,7 @@ async def on_chapter(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     kb = [
         [InlineKeyboardButton("🎮 آزمون تعاملی (در تلگرام)", callback_data=f"iqc:{subj_key}:{grade}:{idx}")],
         [InlineKeyboardButton("📄 ساخت دفترچه PDF", callback_data=f"pdfm:{subj_key}:{grade}:{idx}")],
-        [InlineKeyboardButton("📝 خلاصه و نکات کلیدی", callback_data=f"sumc:{subj_key}:{grade}:{idx}")],
+        [InlineKeyboardButton("📝 خلاصه HTML تعاملی", callback_data=f"sumc:{subj_key}:{grade}:{idx}")],
         [InlineKeyboardButton("🔙 بازگشت", callback_data=f"subj:{subj_key}:{grade}")],
     ]
     await q.edit_message_text("چه نوع محتوایی می‌خواهید؟", reply_markup=InlineKeyboardMarkup(kb))
@@ -868,23 +1124,58 @@ async def on_iq_next(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     sess["idx"] = next_idx
     await send_iq_question(update, ctx)
 
+# ---------------- خلاصه HTML ----------------
+
+async def send_summary_html(update: Update, ctx: ContextTypes.DEFAULT_TYPE, grade, subj_key, title, text):
+    await update.effective_chat.send_message("در حال آماده‌سازی خلاصه و ساخت فایل HTML تعاملی... ⏳")
+    try:
+        data = await asyncio.to_thread(generate_summary_data, grade, SUBJECTS[subj_key]["label"], title, text)
+    except Exception as e:
+        await update.effective_chat.send_message(f"خطا در خلاصه: {str(e)[:120]}")
+        return
+
+    # متن خلاصه در چت
+    summary_txt = data.get("summary", "").strip()
+    if summary_txt:
+        await update.effective_chat.send_message(f"📝 خلاصه «{title}»:\n\n{summary_txt[:3500]}")
+
+    # ساخت و ارسال فایل HTML
+    safe_name = re.sub(r"[^\w\u0600-\u06FF]+", "_", title)[:40]
+    html_out = f"cache/summary_{update.effective_chat.id}_{safe_name}.html"
+    try:
+        await asyncio.to_thread(
+            create_summary_html,
+            html_out,
+            GRADE_NAMES[grade],
+            SUBJECTS[subj_key]["label"],
+            title,
+            data,
+        )
+    except Exception as e:
+        await update.effective_chat.send_message(f"خطا در ساخت HTML: {str(e)[:120]}")
+        return
+
+    with open(html_out, "rb") as f:
+        await update.effective_chat.send_document(
+            document=f,
+            filename=f"خلاصه_{SUBJECTS[subj_key]['label']}_{title[:25]}.html",
+            caption=(
+                f"📘 {SUBJECTS[subj_key]['label']} - {GRADE_NAMES[grade]}\n"
+                f"📖 {title}\n"
+                "این فایل HTML تعاملی است؛ در مرورگر گوشی باز کن و روی هر سوال بزن تا جوابش را ببینی."
+            )
+        )
+
 async def on_summary_chapter(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     _, subj_key, grade_str, idx_str = q.data.split(":")
     grade = int(grade_str)
     idx = int(idx_str)
-    await q.edit_message_text("در حال آماده‌سازی خلاصه... ⏳")
     book_id = await asyncio.to_thread(find_book_id, grade, subj_key)
     data = await asyncio.to_thread(get_book_data, book_id)
     ch = data["chapters"][idx]
-    try:
-        summary = await asyncio.to_thread(generate_summary, grade, SUBJECTS[subj_key]["label"], ch["title"], ch["text"])
-    except Exception as e:
-        await q.edit_message_text(f"خطا در خلاصه: {str(e)[:100]}")
-        return
-    await q.edit_message_text(f"📝 خلاصه «{ch['title']}»:")
-    await update.effective_chat.send_message(summary[:4000])
+    await send_summary_html(update, ctx, grade, subj_key, ch["title"], ch["text"])
 
 # ---------------- صفحه خاص ----------------
 
@@ -952,7 +1243,7 @@ async def on_page_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     }
     kb = [
         [InlineKeyboardButton("🎮 آزمون تعاملی این صفحه (۳ سوال)", callback_data="pga")],
-        [InlineKeyboardButton("📝 خلاصه این صفحه", callback_data="pgs")],
+        [InlineKeyboardButton("📝 خلاصه HTML این صفحه", callback_data="pgs")],
     ]
     await update.message.reply_text(
         f"صفحه {page_num} انتخاب شد. چه محتوای تعاملی بسازیم؟",
@@ -981,14 +1272,8 @@ async def on_page_action(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         ctx.user_data["iq"] = {"qs": qs, "idx": 0, "score": 0, "title": info["label"]}
         await send_iq_question(update, ctx)
     elif q.data == "pgs":
-        await q.edit_message_text("در حال آماده‌سازی خلاصه... ⏳")
-        try:
-            summary = await asyncio.to_thread(generate_summary, grade, SUBJECTS[subj_key]["label"], info["label"], info["text"])
-        except Exception as e:
-            await q.edit_message_text(f"خطا: {str(e)[:100]}")
-            return
-        await q.edit_message_text(f"📝 خلاصه {info['label']}:")
-        await update.effective_chat.send_message(summary[:4000])
+        await q.edit_message_text("در حال آماده‌سازی خلاصه HTML... ⏳")
+        await send_summary_html(update, ctx, grade, subj_key, info["label"], info["text"])
 
 # ---------------- PDF و ادمین ----------------
 

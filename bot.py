@@ -95,6 +95,7 @@ COLOR_SHADOW = HexColor("#E2E8F0")
 COLOR_WHITE = white
 
 FA_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+EN_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 OPTION_LETTERS = ["الف", "ب", "ج", "د"]
 
 def is_admin(user_id: int) -> bool:
@@ -103,21 +104,101 @@ def is_admin(user_id: int) -> bool:
 def to_fa_digits(text):
     return str(text).translate(FA_DIGITS)
 
-def fa(text):
-    s = to_fa_digits(str(text))
-    try:
-        return get_display(arabic_reshaper.reshape(s))
-    except Exception:
-        return s
+def to_ascii_digits(text):
+    return str(text).translate(EN_DIGITS)
 
-def main_menu_keyboard(user_id: int):
-    rows = [
-        [KeyboardButton("📚 انتخاب کتاب و فصل"), KeyboardButton("🔢 محتوای یک صفحه خاص")],
-        [KeyboardButton("🏠 منوی اصلی"), KeyboardButton("ℹ️ راهنما")],
-    ]
-    if is_admin(user_id):
-        rows.append([KeyboardButton("🛠 پنل مدیریت")])
-    return ReplyKeyboardMarkup(rows, resize_keyboard=True)
+# ---------------- اصلاح و ایزوله‌سازی ریاضی ----------------
+
+_NUM = r"[0-9]+(?:\.[0-9]+)?"
+_FRAC = r"[0-9]+/[0-9]+"
+_MIXED = r"[0-9]+\s+[0-9]+/[0-9]+"
+_TERM = f"(?:{_MIXED}|{_FRAC}|{_NUM})"
+_OP = r"[+\-×÷*=<>]"
+_EXPR = f"{_TERM}(?:\\s*{_OP}\\s*{_TERM})+"
+MATH_PAT = re.compile(f"(?<![0-9/])({_EXPR}|{_MIXED}|{_FRAC})(?![0-9/])")
+
+def normalize_math_text(s: str) -> str:
+    s = str(s or "")
+    s = to_ascii_digits(s)
+    s = s.replace("／", "/").replace("−", "-")
+    s = re.sub(r"\\frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}", r"\1/\2", s)
+    # اعداد مخلوط با «و» -> با فاصله
+    s = re.sub(r"(\d)\s*و\s*(\d+\s*/\s*\d+)", r"\1 \2", s)
+    # حذف فاصله‌های دور اسلش
+    s = re.sub(r"(\d)\s*/\s*(\d)", r"\1/\2", s)
+    # نیم‌فاصله بین ارقام -> فاصله
+    s = re.sub(r"(?<=\d)\u200c(?=\d)", " ", s)
+    # عدد مخلوط چسبیده با خط تیره مثل 2-1/3 -> 2 1/3 (فقط وقتی خط تیره چسبیده باشد)
+    s = re.sub(r"(?<![\d/])(\d)-(?=\d+/\d+)", r"\1 ", s)
+    # فاصله دور عملگرها
+    s = re.sub(r"(?<=[0-9/])\s*([+×÷*=<>])\s*(?=[0-9])", r" \1 ", s)
+    s = re.sub(r"[ \t]+", " ", s).strip()
+    return s
+
+def isolate_math(s: str) -> str:
+    def repl(m):
+        return "\u202A" + m.group(1) + "\u202C"
+    return MATH_PAT.sub(repl, s)
+
+def fa(text):
+    s = str(text or "").replace("\u00A0", " ")
+    s = normalize_math_text(s)
+    s = isolate_math(s)
+    try:
+        reshaped = arabic_reshaper.reshape(s)
+    except Exception:
+        reshaped = s
+    try:
+        try:
+            disp = get_display(reshaped, base_dir="R")
+        except TypeError:
+            disp = get_display(reshaped)
+    except Exception:
+        disp = reshaped
+    disp = re.sub(r"[\u202A-\u202E\u2066-\u2069]", "", disp)
+    disp = disp.translate(FA_DIGITS)
+    return disp
+
+def tokenize_for_wrap(text):
+    s = normalize_math_text(str(text or ""))
+    tokens = []
+    pos = 0
+    for m in MATH_PAT.finditer(s):
+        before = s[pos:m.start()]
+        tokens.extend([w for w in before.split() if w])
+        math_part = m.group(0).replace(" ", "\u00A0")
+        tokens.append(math_part)
+        pos = m.end()
+    tail = s[pos:]
+    tokens.extend([w for w in tail.split() if w])
+    return tokens
+
+def html_math_text(text):
+    s = normalize_math_text(str(text or ""))
+    parts = []
+    pos = 0
+    def esc(t):
+        return to_fa_digits(html.escape(t, quote=False))
+    for m in MATH_PAT.finditer(s):
+        if m.start() > pos:
+            parts.append(esc(s[pos:m.start()]))
+        math_val = to_fa_digits(m.group(0))
+        parts.append(f'<span class="math" dir="ltr">{html.escape(math_val, quote=False)}</span>')
+        pos = m.end()
+    if pos < len(s):
+        parts.append(esc(s[pos:]))
+    return "".join(parts)
+
+def tg_math_text(text):
+    s = normalize_math_text(str(text or ""))
+    def repl(m):
+        return "\u2066" + to_fa_digits(m.group(0)) + "\u2069"
+    s = MATH_PAT.sub(repl, s)
+    s = to_fa_digits(s)
+    # digits inside isolates converted twice? to_fa_digits on Persian digits no-op; ASCII digits already converted
+    return s
+
+# ---------------- فونت و کش ----------------
 
 def ensure_fonts():
     files = {
@@ -142,6 +223,15 @@ def register_fonts():
     pdfmetrics.registerFont(TTFont("Vazirmatn-Regular", FONT_REG))
     pdfmetrics.registerFont(TTFont("Vazirmatn-Bold", FONT_BOLD))
     FONTS_REGISTERED = True
+
+def main_menu_keyboard(user_id: int):
+    rows = [
+        [KeyboardButton("📚 انتخاب کتاب و فصل"), KeyboardButton("🔢 محتوای یک صفحه خاص")],
+        [KeyboardButton("🏠 منوی اصلی"), KeyboardButton("ℹ️ راهنما")],
+    ]
+    if is_admin(user_id):
+        rows.append([KeyboardButton("🛠 پنل مدیریت")])
+    return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
 def load_books_index():
     global BOOKS_INDEX
@@ -192,14 +282,13 @@ def get_book_data(book_id):
         "pages": data.get("pages", []),
     }
 
-# ---------------- اصلاح‌گر JSON ----------------
+# ---------------- خواندن مقاوم JSON ----------------
 
 def clean_json_text(raw: str) -> str:
     s = (raw or "").strip()
     s = re.sub(r"^```(?:json)?\s*", "", s, flags=re.MULTILINE | re.IGNORECASE)
     s = re.sub(r"```$", "", s, flags=re.MULTILINE)
     s = s.replace("“", '"').replace("”", '"').replace("’", "'")
-    # حذف کاماهای اضافه قبل از ] یا }
     s = re.sub(r",\s*([\]}])", r"\1", s)
     return s.strip()
 
@@ -212,11 +301,11 @@ def extract_json_block(raw: str, open_ch="[", close_ch="]"):
     return s
 
 def parse_json_safe(raw: str):
-    """تلاش برای خواندن JSON با چند روش؛ اگر کاما/علامت کم بود خودش درست می‌کند."""
-    # ۱) مستقیم
-    for candidate in (clean_json_text(raw),
-                      extract_json_block(raw, "[", "]"),
-                      extract_json_block(raw, "{", "}")):
+    for candidate in (
+        clean_json_text(raw),
+        extract_json_block(raw, "[", "]"),
+        extract_json_block(raw, "{", "}"),
+    ):
         if not candidate:
             continue
         try:
@@ -224,14 +313,11 @@ def parse_json_safe(raw: str):
         except Exception:
             pass
 
-    # ۲) با حذف کاماهای اضافه و تعمیر دستی
     candidate = clean_json_text(raw)
-    # اگر آرایه بود و انتهایش ناقص بود، بستنش
     if "[" in candidate and "]" not in candidate:
         candidate += "]"
     if "{" in candidate and "}" not in candidate:
         candidate += "}"
-    # آخرین تلاش با ast (گاهی مدل از تک‌کوتیشن استفاده می‌کند)
     try:
         return ast.literal_eval(candidate)
     except Exception:
@@ -325,6 +411,9 @@ def generate_questions(grade, book_title, chapter_title, chapter_text, n):
 - مناسب دانش‌آموز {GRADE_NAMES.get(grade, str(grade))} باشد.
 - دقیقاً ۴ گزینه بده، کوتاه و بدون شماره‌گذاری.
 - فقط یک گزینه درست باشد.
+- برای اعداد مخلوط حتماً بین عدد صحیح و کسر فاصله بگذار؛ مثال: 2 1/3 (نه 21/3).
+- کسرها را به شکل a/b بنویس؛ مثال: 7/3.
+- عبارت‌های ریاضی را با فاصله و نمادهای استاندارد بنویس؛ مثال: 2 3/5 + 1 2/5.
 - خروجی فقط یک آرایه JSON معتبر باشد، بدون ``` و بدون توضیح اضافه، و بین همه‌ی آیتم‌ها کاما بگذار:
 [{{"q":"متن سوال","options":["گزینه ۱","گزینه ۲","گزینه ۳","گزینه ۴"],"answer":0,"explain":"توضیح کوتاه"}}]
 متن:
@@ -349,8 +438,16 @@ def generate_questions(grade, book_title, chapter_title, chapter_text, n):
                     and isinstance(q.get("answer"), int)
                     and 0 <= q["answer"] < 4
                 ):
-                    q["options"] = [re.sub(r"^\s*(?:[الفبجد۱-۴1-4]\s*[\)\-\.])\s*", "", o.strip()) for o in opts]
-                    q.setdefault("explain", "")
+                    q["q"] = normalize_math_text(q["q"])
+                    cleaned = []
+                    for o in opts:
+                        o = str(o).strip()
+                        # فقط پیشوند حروف گزینه را حذف کن، نه اعداد مخلوط
+                        o = re.sub(r"^\s*(?:[الفبجد]\s*[\)\-\.])\s*", "", o)
+                        o = normalize_math_text(o)
+                        cleaned.append(o)
+                    q["options"] = cleaned
+                    q["explain"] = normalize_math_text(q.get("explain", ""))
                     valid.append(q)
             if valid:
                 return valid[:n]
@@ -366,6 +463,7 @@ def generate_summary_data(grade, book_title, title, text):
     prompt = f"""تو یک معلم {GRADE_NAMES.get(grade, str(grade))} هستی.
 از متن زیر (کتاب «{book_title}»، بخش «{title}») یک خلاصه کوتاه، ۵ نکته کلیدی و ۳ سوال خودآزمایی با جواب بساز.
 فارسی روان و ساده، مناسب دانش‌آموز {GRADE_NAMES.get(grade, str(grade))}.
+اگر عبارت ریاضی یا عدد مخلوط داری، آن را با فاصله و استاندارد بنویس (مثال: 2 1/3 و 7/3).
 خروجی فقط یک شیء JSON معتبر باشد، بدون ``` و بدون توضیح اضافه:
 {{
   "summary": "متن خلاصه کوتاه...",
@@ -385,10 +483,13 @@ def generate_summary_data(grade, book_title, title, text):
         if not isinstance(data, dict):
             raise ValueError("ساختار خلاصه نامعتبر است")
         return {
-            "summary": str(data.get("summary", "")).strip(),
-            "key_points": [str(x).strip() for x in data.get("key_points", [])][:7],
+            "summary": normalize_math_text(str(data.get("summary", "")).strip()),
+            "key_points": [normalize_math_text(str(x).strip()) for x in data.get("key_points", [])][:7],
             "self_test": [
-                {"q": str(item.get("q", "")).strip(), "a": str(item.get("a", "")).strip()}
+                {
+                    "q": normalize_math_text(str(item.get("q", "")).strip()),
+                    "a": normalize_math_text(str(item.get("a", "")).strip()),
+                }
                 for item in data.get("self_test", [])
                 if isinstance(item, dict) and item.get("q")
             ][:5],
@@ -396,7 +497,7 @@ def generate_summary_data(grade, book_title, title, text):
     except Exception as e:
         print("Summary JSON parse error:", e)
         return {
-            "summary": clean_json_text(raw)[:800],
+            "summary": normalize_math_text(clean_json_text(raw)[:800]),
             "key_points": [],
             "self_test": [],
         }
@@ -404,7 +505,7 @@ def generate_summary_data(grade, book_title, title, text):
 # ---------------- ساخت HTML خلاصه ----------------
 
 def create_summary_html(out_path, grade_label, subject_label, title, data):
-    summary = html.escape(data.get("summary", ""))
+    summary_html = html_math_text(data.get("summary", ""))
     key_points = data.get("key_points", [])
     self_test = data.get("self_test", [])
 
@@ -413,7 +514,7 @@ def create_summary_html(out_path, grade_label, subject_label, title, data):
         points_html += f"""
             <li>
                 <span class="point-num">{to_fa_digits(i)}</span>
-                <div class="point-text">{html.escape(pt)}</div>
+                <div class="point-text">{html_math_text(pt)}</div>
             </li>
         """
 
@@ -421,12 +522,12 @@ def create_summary_html(out_path, grade_label, subject_label, title, data):
     for i, item in enumerate(self_test, 1):
         quiz_html += f"""
         <details class="quiz-item">
-            <summary>{to_fa_digits(i)}. {html.escape(item.get('q',''))}</summary>
-            <div class="answer">✅ {html.escape(item.get('a',''))}</div>
+            <summary>{to_fa_digits(i)}. {html_math_text(item.get('q', ''))}</summary>
+            <div class="answer">✅ {html_math_text(item.get('a', ''))}</div>
         </details>
         """
 
-    full_title = html.escape(f"{subject_label} - {grade_label} - {title}")
+    full_title = html.escape(f"{subject_label} - {grade_label} - {title}", quote=False)
 
     html_content = f"""<!DOCTYPE html>
 <html lang="fa" dir="rtl">
@@ -459,6 +560,13 @@ def create_summary_html(out_path, grade_label, subject_label, title, data):
             padding: 16px;
         }}
         .container {{ max-width: 720px; margin: 0 auto; }}
+        .math {{
+            direction: ltr;
+            unicode-bidi: isolate;
+            display: inline-block;
+            font-family: 'Vazirmatn', Tahoma, sans-serif;
+            white-space: nowrap;
+        }}
         .header {{
             background: linear-gradient(135deg, var(--primary), var(--accent));
             color: #fff;
@@ -582,14 +690,14 @@ def create_summary_html(out_path, grade_label, subject_label, title, data):
 <body>
 <div class="container">
     <div class="header">
-        <h1>📘 {html.escape(subject_label)} - {html.escape(title)}</h1>
-        <p>{html.escape(grade_label)}</p>
+        <h1>📘 {html_math_text(subject_label)} - {html_math_text(title)}</h1>
+        <p>{html_math_text(grade_label)}</p>
         <span class="badge">✦ طراحی هوشمند ✦</span>
     </div>
 
     <div class="card">
         <h2 class="section-title">📝 خلاصهٔ کوتاه</h2>
-        <p class="summary-text">{summary}</p>
+        <p class="summary-text">{summary_html}</p>
     </div>
 """
 
@@ -669,11 +777,11 @@ def draw_rounded_box(c, x, y, w, h, r=8, fill_color=None, stroke_color=None, lin
     c.restoreState()
 
 def wrap_persian(text, font_name, font_size, max_width, c):
-    words = str(text).split()
+    words = tokenize_for_wrap(text)
     lines = []
     cur = ""
     for w in words:
-        test = (cur + " " + w).strip()
+        test = (cur + " " + w).strip() if cur else w
         if c.stringWidth(fa(test), font_name, font_size) <= max_width or not cur:
             cur = test
         else:
@@ -1132,7 +1240,7 @@ async def send_iq_question(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         ctx.user_data.pop("iq", None)
         return
     q = qs[idx]
-    txt = f"❓ سوال {idx+1} از {len(qs)}\n\n{q['q']}"
+    txt = f"❓ سوال {idx+1} از {len(qs)}\n\n{tg_math_text(q['q'])}"
     kb = build_iq_question_kb(qs, idx)
     if update.callback_query:
         await update.callback_query.edit_message_text(txt, reply_markup=kb)
@@ -1160,11 +1268,11 @@ async def on_iq_answer(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         sess["score"] += 1
         res = "✅ آفرین! درست بود."
     else:
-        res = f"❌ اشتباه بود. جواب درست: {OPTION_LETTERS[correct]}) {correct_txt}"
+        res = f"❌ اشتباه بود. جواب درست: {OPTION_LETTERS[correct]}) {tg_math_text(correct_txt)}"
     explain = item.get("explain", "")
-    txt = f"سوال {q_idx+1}: {item['q']}\n\nانتخاب شما: {OPTION_LETTERS[opt]}) {chosen_txt}\n\n{res}"
+    txt = f"سوال {q_idx+1}: {tg_math_text(item['q'])}\n\nانتخاب شما: {OPTION_LETTERS[opt]}) {tg_math_text(chosen_txt)}\n\n{res}"
     if explain:
-        txt += f"\n💡 {explain}"
+        txt += f"\n💡 {tg_math_text(explain)}"
     kb = [[InlineKeyboardButton("سوال بعدی ➡️", callback_data=f"iqnext:{q_idx+1}")]]
     await q.edit_message_text(txt, reply_markup=InlineKeyboardMarkup(kb))
 
@@ -1192,7 +1300,7 @@ async def send_summary_html(update: Update, ctx: ContextTypes.DEFAULT_TYPE, grad
 
     summary_txt = data.get("summary", "").strip()
     if summary_txt:
-        await update.effective_chat.send_message(f"📝 خلاصه «{title}»:\n\n{summary_txt[:3500]}")
+        await update.effective_chat.send_message(f"📝 خلاصه «{title}»:\n\n{tg_math_text(summary_txt)[:3500]}")
 
     safe_name = re.sub(r"[^\w\u0600-\u06FF]+", "_", title)[:40]
     html_out = f"cache/summary_{update.effective_chat.id}_{safe_name}.html"
@@ -1260,7 +1368,7 @@ async def on_pgsubj(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 def normalize_digits(s):
-    return s.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+    return to_ascii_digits(s)
 
 async def on_page_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     info = ctx.user_data["awaiting_page"]

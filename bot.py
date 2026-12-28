@@ -37,8 +37,15 @@ GH_TOKEN = os.environ.get("GH_TOKEN", "").strip()
 GH_REPO = os.environ.get("GH_REPO", "Maranloghman/Bamaazmoonbot").strip()
 
 genai.configure(api_key=GEMINI_KEY)
-MODEL_NAME = os.environ.get("GEMINI_MODEL") or "gemini-3.8-flash"
-model = genai.GenerativeModel(MODEL_NAME)
+
+# لیست مدل‌ها (اول مدل تنظیم‌شده، بعد پشتیبان‌ها)
+MODEL_CANDIDATES = []
+_env_model = os.environ.get("GEMINI_MODEL", "").strip()
+if _env_model:
+    MODEL_CANDIDATES.append(_env_model)
+for _m in ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"]:
+    if _m not in MODEL_CANDIDATES:
+        MODEL_CANDIDATES.append(_m)
 
 os.makedirs("cache", exist_ok=True)
 
@@ -55,7 +62,9 @@ BOOKS_INDEX = None
 CHAPTERS_PRECOMPUTED = None
 FONTS_REGISTERED = False
 RUNTIME_SETTINGS = {"school_name": "آموزشگاه"}
+
 LAST_AI_CALL = 0.0
+AI_CACHE = {}
 
 FONT_REG = "cache/Vazirmatn-Regular.ttf"
 FONT_BOLD = "cache/Vazirmatn-Bold.ttf"
@@ -174,44 +183,56 @@ def get_book_data(book_id):
         "pages": data.get("pages", []),
     }
 
-# ---------------- هوش مصنوعی ----------------
+# ---------------- فراخوانی مقاوم هوش مصنوعی ----------------
 
-def call_gemini(prompt: str, max_retries: int = 2) -> str:
+def call_gemini(prompt: str) -> str:
     global LAST_AI_CALL
+    cache_key = str(hash(prompt))
+    if cache_key in AI_CACHE:
+        return AI_CACHE[cache_key]
+
+    # فاصله حداقلی ۱۲ ثانیه بین درخواست‌ها
     now = time.time()
-    # حداقل ۶ ثانیه فاصله بین درخواست‌ها تا به سقف ۵ در دقیقه نخوریم
-    if now - LAST_AI_CALL < 6:
-        time.sleep(6 - (now - LAST_AI_CALL))
+    wait_s = 12 - (now - LAST_AI_CALL)
+    if wait_s > 0:
+        time.sleep(wait_s)
     LAST_AI_CALL = time.time()
 
     last_err = None
-    for attempt in range(max_retries):
+    for model_name in MODEL_CANDIDATES:
         try:
-            resp = model.generate_content(
+            m = genai.GenerativeModel(model_name)
+            resp = m.generate_content(
                 prompt,
-                generation_config={"temperature": 0.4, "max_output_tokens": 1200},
-                request_options={"timeout": 45},
+                generation_config={"temperature": 0.4, "max_output_tokens": 1000},
+                request_options={"timeout": 90},
             )
-            return resp.text.strip()
+            txt = (resp.text or "").strip()
+            if txt:
+                AI_CACHE[cache_key] = txt
+                return txt
         except Exception as e:
-            err = str(e)
             last_err = e
-            if any(k in err for k in ("429", "504", "Deadline", "503", "500", "timeout", "Timeout")):
-                sleep_s = 15 if "429" in err else 4
-                time.sleep(sleep_s)
+            err = str(e)
+            if "429" in err or "504" in err or "Deadline" in err:
+                time.sleep(5)
                 continue
-            raise e
-    raise last_err
+            elif "404" in err:
+                continue
+            else:
+                time.sleep(3)
+                continue
+    raise last_err if last_err else Exception("پاسخی از هوش مصنوعی دریافت نشد")
 
 def generate_questions(grade, book_title, chapter_title, chapter_text, n):
-    snippet = chapter_text[:6000]
+    snippet = chapter_text[:5000]
     prompt = f"""تو یک معلم {GRADE_NAMES.get(grade, str(grade))} هستی.
 از کتاب «{book_title}» و بخش «{chapter_title}»، دقیقاً {n} سوال چهارگزینه‌ای بساز.
 قواعد:
-- سطح سوال مناسب دانش‌آموز {GRADE_NAMES.get(grade, str(grade))} باشد.
-- دقیقاً ۴ گزینه بده، متن گزینه‌ها کوتاه و بدون شماره‌گذاری باشد.
+- مناسب دانش‌آموز {GRADE_NAMES.get(grade, str(grade))} باشد.
+- دقیقاً ۴ گزینه بده، کوتاه و بدون شماره‌گذاری.
 - فقط یک گزینه درست باشد.
-- خروجی فقط JSON معتبر باشد، بدون ``` و توضیح اضافه:
+- خروجی فقط JSON معتبر، بدون ``` و توضیح اضافه:
 [{{"q":"متن سوال","options":["گزینه ۱","گزینه ۲","گزینه ۳","گزینه ۴"],"answer":0,"explain":"توضیح کوتاه"}}]
 متن:
 {snippet}
@@ -238,17 +259,17 @@ def generate_questions(grade, book_title, chapter_title, chapter_text, n):
     return valid[:n]
 
 def generate_summary(grade, book_title, title, text):
-    snippet = text[:5000]
+    snippet = text[:4500]
     prompt = f"""تو یک معلم {GRADE_NAMES.get(grade, str(grade))} هستی.
-از متن زیر (کتاب «{book_title}»، بخش «{title}») یک خلاصه کوتاه و ۵ نکته کلیدی برای دانش‌آموز بنویس.
+از متن زیر (کتاب «{book_title}»، بخش «{title}») یک خلاصه کوتاه و ۵ نکته کلیدی بنویس.
 در انتها ۳ سوال کوتاه برای خودآزمایی با جواب مخفی بگذار.
-فارسی روان و ساده. حداکثر ۲۰۰ کلمه.
+فارسی روان و ساده، حداکثر ۱۸۰ کلمه.
 متن:
 {snippet}
 """
     return call_gemini(prompt)
 
-# ---------------- PDF ----------------
+# ---------------- طراحی PDF ----------------
 
 class DesignedCanvas(canvas.Canvas):
     def __init__(self, *args, footer_subject="", **kwargs):
@@ -578,13 +599,11 @@ async def menu_home(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 async def menu_books(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ctx.user_data.clear()
-    kb = [
-        [
-            InlineKeyboardButton("پایه چهارم دبستان", callback_data="grade:4"),
-            InlineKeyboardButton("پایه پنجم دبستان", callback_data="grade:5"),
-            InlineKeyboardButton("پایه ششم دبستان", callback_data="grade:6"),
-        ],
-    ]
+    kb = [[
+        InlineKeyboardButton("پایه چهارم دبستان", callback_data="grade:4"),
+        InlineKeyboardButton("پایه پنجم دبستان", callback_data="grade:5"),
+        InlineKeyboardButton("پایه ششم دبستان", callback_data="grade:6"),
+    ]]
     await update.message.reply_text(
         "📚 لطفاً پایه تحصیلی خود را انتخاب کنید:",
         reply_markup=InlineKeyboardMarkup(kb)
@@ -592,13 +611,11 @@ async def menu_books(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 async def menu_page(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ctx.user_data.clear()
-    kb = [
-        [
-            InlineKeyboardButton("پایه چهارم", callback_data="pgstart:4"),
-            InlineKeyboardButton("پایه پنجم", callback_data="pgstart:5"),
-            InlineKeyboardButton("پایه ششم", callback_data="pgstart:6"),
-        ],
-    ]
+    kb = [[
+        InlineKeyboardButton("پایه چهارم", callback_data="pgstart:4"),
+        InlineKeyboardButton("پایه پنجم", callback_data="pgstart:5"),
+        InlineKeyboardButton("پایه ششم", callback_data="pgstart:6"),
+    ]]
     await update.message.reply_text(
         "🔢 ابتدا پایه کتاب را انتخاب کنید:",
         reply_markup=InlineKeyboardMarkup(kb)
@@ -612,7 +629,7 @@ async def menu_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "• 🔢 محتوای یک صفحه خاص: شماره صفحه PDF را وارد کنید.\n"
         "• 🏠 منوی اصلی: ریست و بازگشت به همین منو.\n"
         "• /start: ریست کامل.\n\n"
-        "نکته: سهمیه رایگان هوش مصنوعی ۵ درخواست در دقیقه است؛ اگر پیام شلوغی دیدید ۲۰-۳۰ ثانیه صبر کنید."
+        "نکته: برای جلوگیری از محدودیت هوش مصنوعی، بین هر درخواست کمی صبر کنید."
     )
     await update.message.reply_text(txt, reply_markup=main_menu_keyboard(update.effective_user.id))
 
@@ -744,7 +761,7 @@ async def start_interactive_chapter(update: Update, ctx: ContextTypes.DEFAULT_TY
     try:
         qs = await asyncio.to_thread(generate_questions, grade, SUBJECTS[subj_key]["label"], ch["title"], ch["text"], 5)
     except Exception:
-        await q.edit_message_text("⏳ سرور هوش مصنوعی موقتاً شلوغ است. لطفاً حدود ۳۰ ثانیه صبر کنید و دوباره تلاش کنید.")
+        await q.edit_message_text("⏳ سرور هوش مصنوعی موقتاً شلوغ است. لطفاً حدود ۳۰ ثانیه صبر کنید و از منوی پایین دوباره امتحان کنید.")
         return
     if not qs:
         await q.edit_message_text("سوالی ساخته نشد.")
@@ -856,7 +873,6 @@ async def on_pgsubj(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ctx.user_data["awaiting_page"] = {"subj_key": subj_key, "grade": grade}
     await q.edit_message_text(
         "🔢 شماره صفحه فایل PDF را بفرستید (مثلاً 25).\n"
-        "شماره از ابتدای فایل PDF شمرده می‌شود.\n"
         "برای لغو، از منوی پایین «🏠 منوی اصلی» را بزنید."
     )
 
@@ -1011,7 +1027,7 @@ async def admin_panel_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             f"• کتاب‌ها در کش: {len(books)}\n"
             f"• کتاب‌های دارای فصل: {len(chapters)}\n"
             f"• نام آموزشگاه: {RUNTIME_SETTINGS['school_name']}\n"
-            f"• مدل: {MODEL_NAME}"
+            f"• مدل‌ها: {', '.join(MODEL_CANDIDATES[:2])}"
         )
         await q.edit_message_text(txt, reply_markup=InlineKeyboardMarkup(kb_back))
     elif q.data == "admin_school":
@@ -1038,12 +1054,9 @@ def trigger_github_cache_workflow():
     except Exception as e:
         return False, f"خطا: {e}"
 
-# ---------------- مسیریاب متن (بدون وابستگی به شکلک) ----------------
-
 async def on_text_general(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     text = (update.message.text or "").strip()
 
-    # ۱) دکمه‌های منوی پایین صفحه (تشخیص با جستجوی متنی)
     if "منوی اصلی" in text:
         await menu_home(update, ctx)
         return
@@ -1060,12 +1073,10 @@ async def on_text_general(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await admin_cmd(update, ctx)
         return
 
-    # ۲) منتظر شماره صفحه
     if ctx.user_data.get("awaiting_page"):
         await on_page_text(update, ctx)
         return
 
-    # ۳) منتظر نام آموزشگاه
     if ctx.user_data.get("awaiting_school"):
         if not is_admin(update.effective_user.id):
             return

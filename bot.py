@@ -67,12 +67,7 @@ SUBJECTS = {
     "social": {"label": "تعلیمات اجتماعی"},
 }
 
-DIFF_LABELS = {
-    "e": "آسان",
-    "m": "متوسط",
-    "h": "دشوار",
-}
-
+DIFF_LABELS = {"e": "آسان", "m": "متوسط", "h": "دشوار"}
 DIFF_DESC = {
     "e": "سوالات پایه و مستقیم، اعداد کوچک و مفاهیم اصلی درس",
     "m": "سوالات چندمرحله‌ای و کاربردی در حد تمرین‌های کتاب",
@@ -85,6 +80,13 @@ QTYPE_LABELS = {
     "blank": "جای خالی",
     "short": "پاسخ کوتاه",
     "mix": "ترکیبی (همه انواع)",
+}
+
+MODE_LABELS = {
+    "game": "بازی تعاملی",
+    "tg": "آزمون تعاملی در تلگرام",
+    "pdf": "نمونه سوال",
+    "sum": "خلاصه",
 }
 
 BOOKS_INDEX = None
@@ -487,7 +489,7 @@ def get_ref_content(subj_key, grade, ref):
         return {"title": f"صفحه {page_num}", "text": txt, "is_page": True}
     raise Exception("مرجع نامعتبر است.")
 
-# ---------------- خواندن مقاوم JSON ----------------
+# ---------------- JSON ----------------
 
 def clean_json_text(raw: str) -> str:
     s = (raw or "").strip()
@@ -601,7 +603,7 @@ def call_ai(prompt: str, json_mode: bool = False) -> str:
         AI_CACHE[cache_key] = txt
         return txt
 
-# ---------------- تولید سوالات ترکیبی ----------------
+# ---------------- سوال ----------------
 
 def normalize_question_item(q):
     if not isinstance(q, dict):
@@ -615,7 +617,6 @@ def normalize_question_item(q):
     explain = normalize_math_text(str(q.get("explain", "")).strip())
     opts = q.get("options", [])
     ans = q.get("answer", None)
-
     if qtype == "mcq":
         if not isinstance(opts, list) or len(opts) != 4:
             return None
@@ -658,13 +659,12 @@ def generate_questions_mixed(grade, book_title, title, text, n, difficulty, qtyp
     snippet = text[:5000]
     diff_label = DIFF_LABELS.get(difficulty, "متوسط")
     diff_desc = DIFF_DESC.get(difficulty, "")
-
     if qtype_mode == "mcq":
         types_inst = "همهٔ سوالات از نوع چهارگزینه‌ای (type=\"mcq\") باشند."
     elif qtype_mode == "tf":
         types_inst = "همهٔ سوالات از نوع صحیح/غلط (type=\"tf\") باشند."
     elif qtype_mode == "blank":
-        types_inst = "همهٔ سوالات از نوع جای خالی (type=\"blank\") باشند و در متن سوال جای خالی را با «.......» نشان بده."
+        types_inst = "همهٔ سوالات از نوع جای خالی (type=\"blank\") باشند و جای خالی را با «.......» نشان بده."
     elif qtype_mode == "short":
         types_inst = "همهٔ سوالات از نوع پاسخ کوتاه (type=\"short\") باشند."
     else:
@@ -672,25 +672,20 @@ def generate_questions_mixed(grade, book_title, title, text, n, difficulty, qtyp
             "سوالات ترکیبی از همهٔ انواع باشند: حدوداً ۴۰٪ چهارگزینه‌ای (mcq)، "
             "۲۰٪ صحیح/غلط (tf)، ۲۰٪ جای خالی (blank) و ۲۰٪ پاسخ کوتاه (short)."
         )
-
     prompt = f"""تو یک معلم {GRADE_NAMES.get(grade, str(grade))} هستی.
 از کتاب «{book_title}» و بخش «{title}» دقیقاً {n} سوال بساز.
-
 سطح دشواری: {diff_label} ({diff_desc}).
 {types_inst}
-
 قواعد کلی:
 - سطح سوال مناسب دانش‌آموز {GRADE_NAMES.get(grade, str(grade))} باشد.
 - در فارسی از اصطلاحات درست کتاب درسی استفاده کن.
 - اعداد مخلوط را با فاصله بنویس (مثال: 2 1/3). کسرها را به شکل a/b بنویس (مثال: 7/3).
-- خروجی فقط یک شیء JSON معتبر باشد با کلید "questions" که آرایه‌ای از سوال‌هاست، بدون ``` و بدون توضیح اضافه.
-
-ساختار هر سوال:
-- برای mcq: {{"type":"mcq","q":"...","options":["...","...","...","..."],"answer":0,"explain":"..."}}
-- برای tf: {{"type":"tf","q":"...","options":["صحیح","غلط"],"answer":0,"explain":"..."}}
-- برای blank: {{"type":"blank","q":"... ....... ...","options":[],"answer":"پاسخ کوتاه","explain":"..."}}
-- برای short: {{"type":"short","q":"...","options":[],"answer":"پاسخ نمونه کوتاه","explain":"..."}}
-
+- خروجی فقط یک شیء JSON معتبر با کلید "questions" که آرایه‌ای از سوال‌هاست، بدون ``` و بدون توضیح اضافه.
+ساختار:
+- mcq: {{"type":"mcq","q":"...","options":["...","...","...","..."],"answer":0,"explain":"..."}}
+- tf: {{"type":"tf","q":"...","options":["صحیح","غلط"],"answer":0,"explain":"..."}}
+- blank: {{"type":"blank","q":"... ....... ...","options":[],"answer":"پاسخ کوتاه","explain":"..."}}
+- short: {{"type":"short","q":"...","options":[],"answer":"پاسخ نمونه کوتاه","explain":"..."}}
 متن:
 {snippet}
 """
@@ -712,7 +707,7 @@ def generate_questions_mixed(grade, book_title, title, text, n, difficulty, qtyp
                 return valid[:n]
         except Exception as e:
             last_err = e
-            print("Mixed question JSON error (attempt", attempt + 1, "):", e)
+            print("Mixed question JSON error:", e)
     if last_err:
         raise last_err
     return []
@@ -757,7 +752,7 @@ def generate_summary_data(grade, book_title, title, text):
         print("Summary JSON parse error:", e)
         return {"summary": normalize_math_text(clean_json_text(raw)[:800]), "key_points": [], "self_test": []}
 
-# ---------------- HTML (KaTeX) ----------------
+# ---------------- HTML ----------------
 
 def math_to_latex(expr: str) -> str:
     s = to_ascii_digits(str(expr or ""))
@@ -803,11 +798,9 @@ def create_summary_html(out_path, grade_label, subject_label, title, data):
     summary_html = html_math_text(data.get("summary", ""))
     key_points = data.get("key_points", [])
     self_test = data.get("self_test", [])
-
     points_html = ""
     for i, pt in enumerate(key_points, 1):
         points_html += f'<li><span class="point-num">{to_fa_digits(i)}</span><div class="point-text">{html_math_text(pt)}</div></li>'
-
     quiz_html = ""
     for i, item in enumerate(self_test, 1):
         quiz_html += f"""
@@ -815,9 +808,7 @@ def create_summary_html(out_path, grade_label, subject_label, title, data):
             <summary>{to_fa_digits(i)}. {html_math_text(item.get('q', ''))}</summary>
             <div class="answer">✅ {html_math_text(item.get('a', ''))}</div>
         </details>"""
-
     full_title = html.escape(f"{subject_label} - {grade_label} - {title}", quote=False)
-
     html_content = f"""<!DOCTYPE html>
 <html lang="fa" dir="rtl">
 <head>
@@ -887,25 +878,19 @@ def create_summary_html(out_path, grade_label, subject_label, title, data):
         f.write(html_content)
     return out_path
 
-# ---------------- بازی تعاملی HTML ----------------
-
 def create_game_html(out_path, grade_label, subject_label, title, difficulty, questions):
     safe_title = html.escape(f"{subject_label} - {grade_label} - {title}", quote=False)
     diff_label = DIFF_LABELS.get(difficulty, "متوسط")
-
     js_questions = []
     for q in questions:
-        item = {
+        js_questions.append({
             "type": q["type"],
             "q": html_math_text(q["q"]),
             "options": [html_math_text(o) for o in q.get("options", [])],
             "answer": q["answer"],
             "explain": html_math_text(q.get("explain", "")),
-        }
-        js_questions.append(item)
-
+        })
     questions_json = json.dumps(js_questions, ensure_ascii=False).replace("</", "<\\/")
-
     html_template = """<!DOCTYPE html>
 <html lang="fa" dir="rtl">
 <head>
@@ -920,18 +905,10 @@ def create_game_html(out_path, grade_label, subject_label, title, difficulty, qu
             --bg: #F1F5F9; --card: #FFFFFF; --text: #1E293B; --muted: #64748B; --border: #CBD5E1;
         }
         * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
-        body {
-            font-family: 'Vazirmatn', Tahoma, sans-serif;
-            background: var(--bg); color: var(--text); line-height: 1.8; padding: 14px;
-            min-height: 100vh; display: flex; align-items: flex-start; justify-content: center;
-        }
+        body { font-family: 'Vazirmatn', Tahoma, sans-serif; background: var(--bg); color: var(--text); line-height: 1.8; padding: 14px; min-height: 100vh; display: flex; align-items: flex-start; justify-content: center; }
         .math { direction: ltr; unicode-bidi: isolate; }
         .app { width: 100%; max-width: 680px; }
-        .top-header {
-            background: linear-gradient(135deg, var(--primary), var(--accent));
-            color: #fff; border-radius: 16px; padding: 18px 18px; margin-bottom: 14px;
-            box-shadow: 0 8px 20px rgba(30,58,138,0.25); position: relative; overflow: hidden;
-        }
+        .top-header { background: linear-gradient(135deg, var(--primary), var(--accent)); color: #fff; border-radius: 16px; padding: 18px 18px; margin-bottom: 14px; box-shadow: 0 8px 20px rgba(30,58,138,0.25); position: relative; overflow: hidden; }
         .top-header::before { content: ""; position: absolute; right: 0; top: 0; bottom: 0; width: 8px; background: var(--gold); }
         .top-header h1 { font-size: 1.15rem; }
         .top-header p { font-size: 0.82rem; color: #DBEAFE; margin-top: 4px; }
@@ -944,54 +921,35 @@ def create_game_html(out_path, grade_label, subject_label, title, difficulty, qu
         .q-text { font-size: 1.08rem; font-weight: bold; margin-bottom: 16px; line-height: 1.9; }
         .options { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
         @media (max-width: 480px) { .options { grid-template-columns: 1fr; } }
-        .opt-btn {
-            display: flex; align-items: center; gap: 10px; background: #EFF6FF; border: 1.5px solid #BFDBFE;
-            border-radius: 12px; padding: 12px 12px; cursor: pointer; font-family: inherit; font-size: 1rem;
-            color: var(--text); text-align: right; transition: transform 0.12s, background 0.2s, border-color 0.2s;
-            width: 100%;
-        }
+        .opt-btn { display: flex; align-items: center; gap: 10px; background: #EFF6FF; border: 1.5px solid #BFDBFE; border-radius: 12px; padding: 12px 12px; cursor: pointer; font-family: inherit; font-size: 1rem; color: var(--text); text-align: right; transition: transform 0.12s, background 0.2s, border-color 0.2s; width: 100%; }
         .opt-btn:active { transform: scale(0.98); }
-        .opt-btn .ltr-badge {
-            min-width: 30px; height: 30px; border-radius: 50%; background: var(--accent); color: #fff;
-            display: flex; align-items: center; justify-content: center; font-weight: bold; font-size: 0.85rem; flex-shrink: 0;
-        }
+        .opt-btn .ltr-badge { min-width: 30px; height: 30px; border-radius: 50%; background: var(--accent); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: bold; font-size: 0.85rem; flex-shrink: 0; }
         .opt-btn.correct { background: var(--green-bg); border-color: var(--green); }
         .opt-btn.correct .ltr-badge { background: var(--green); }
         .opt-btn.wrong { background: var(--red-bg); border-color: var(--red); }
         .opt-btn.wrong .ltr-badge { background: var(--red); }
         .opt-btn:disabled { cursor: default; opacity: 0.92; }
         .input-area { display: flex; gap: 8px; margin-top: 6px; }
-        .txt-input {
-            flex: 1; font-family: inherit; font-size: 1rem; padding: 11px 12px; border-radius: 12px;
-            border: 1.5px solid var(--border); background: #F8FAFC; color: var(--text); text-align: center;
-        }
+        .txt-input { flex: 1; font-family: inherit; font-size: 1rem; padding: 11px 12px; border-radius: 12px; border: 1.5px solid var(--border); background: #F8FAFC; color: var(--text); text-align: center; }
         .txt-input:focus { outline: none; border-color: var(--accent); background: #fff; }
-        .btn {
-            font-family: inherit; font-weight: bold; font-size: 0.95rem; border: none; border-radius: 12px;
-            padding: 11px 18px; cursor: pointer; transition: transform 0.1s, opacity 0.2s;
-        }
+        .btn { font-family: inherit; font-weight: bold; font-size: 0.95rem; border: none; border-radius: 12px; padding: 11px 18px; cursor: pointer; transition: transform 0.1s, opacity 0.2s; }
         .btn:active { transform: scale(0.97); }
         .btn-primary { background: var(--accent); color: #fff; }
         .btn-green { background: var(--green); color: #fff; }
-        .btn-gold { background: var(--gold); color: #fff; }
         .btn-ghost { background: #E2E8F0; color: var(--text); }
         .btn-full { width: 100%; margin-top: 10px; }
         .feedback { margin-top: 14px; padding: 12px 14px; border-radius: 12px; font-size: 0.95rem; display: none; }
-        .feedback.show { display: block; animation: pop 0.25s ease; }
+        .feedback.show { display: block; }
         .feedback.ok { background: var(--green-bg); border: 1px solid #A7F3D0; color: #065F46; }
         .feedback.no { background: var(--red-bg); border: 1px solid #FECACA; color: #991B1B; }
         .feedback .ans-line { font-weight: bold; margin-bottom: 4px; }
         .feedback .exp-line { font-size: 0.9rem; color: var(--muted); margin-top: 4px; }
-        @keyframes pop { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
         .result-card { text-align: center; }
         .trophy { font-size: 3rem; margin-bottom: 6px; }
         .score-big { font-size: 2rem; font-weight: bold; color: var(--primary); margin: 8px 0; }
         .score-sub { color: var(--muted); font-size: 0.92rem; margin-bottom: 14px; }
         .review-list { text-align: right; margin-top: 14px; }
         .review-item { background: #F8FAFC; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; font-size: 0.9rem; }
-        .review-item .ri-q { font-weight: bold; margin-bottom: 4px; }
-        .review-item .ri-a { color: var(--green); font-size: 0.88rem; }
-        .review-item .ri-w { color: var(--red); font-size: 0.85rem; }
         .hidden { display: none !important; }
     </style>
 </head>
@@ -999,20 +957,17 @@ def create_game_html(out_path, grade_label, subject_label, title, difficulty, qu
 <div class="app">
     <div class="top-header">
         <h1>🎮 بازی تعاملی — __SAFE_TITLE__</h1>
-        <p>سطح: __DIFF_LABEL__ | تعداد سوال: __COUNT_FA__</p>
+        <p>تعداد سوال: __COUNT_FA__</p>
         <span class="pill">✦ ربات هوشمند طراحی سوال ✦</span>
     </div>
-
     <div id="start-screen" class="card result-card">
         <div class="trophy">🚀</div>
         <h2 style="color: var(--primary); margin-bottom: 8px;">آماده‌ای برای شروع بازی؟</h2>
         <p style="color: var(--muted); font-size: 0.92rem; margin-bottom: 14px;">
             در این بازی هم سوال چهارگزینه‌ای، هم صحیح/غلط، هم جای خالی و هم پاسخ کوتاه وجود دارد.
-            بعد از پاسخ، بازخورد فوری و توضیح نمایش داده می‌شود.
         </p>
         <button class="btn btn-primary btn-full" onclick="startGame()">شروع بازی ▶️</button>
     </div>
-
     <div id="game-screen" class="hidden">
         <div class="card">
             <div class="bar-wrap"><div id="bar-fill" class="bar-fill"></div></div>
@@ -1031,7 +986,6 @@ def create_game_html(out_path, grade_label, subject_label, title, difficulty, qu
             <button id="next-btn" class="btn btn-green btn-full hidden" onclick="nextQuestion()">سوال بعدی ➡️</button>
         </div>
     </div>
-
     <div id="result-screen" class="card result-card hidden">
         <div id="trophy" class="trophy">🏆</div>
         <h2 style="color: var(--primary);">پایان بازی!</h2>
@@ -1042,76 +996,48 @@ def create_game_html(out_path, grade_label, subject_label, title, difficulty, qu
         <div id="review-list" class="review-list hidden"></div>
     </div>
 </div>
-
 <script>
 const QUESTIONS = __QUESTIONS_JSON__;
 const LETTERS = ["الف", "ب", "ج", "د"];
-let currentIdx = 0;
-let score = 0;
-let answered = false;
-let history = [];
-
-function toFa(n) {
-    return String(n).replace(/[0-9]/g, d => "۰۱۲۳۴۵۶۷۸۹"[d]);
-}
-
+let currentIdx = 0, score = 0, answered = false, history = [];
+function toFa(n) { return String(n).replace(/[0-9]/g, d => "۰۱۲۳۴۵۶۷۸۹"[d]); }
 function normalizeAns(t) {
-    return String(t || "")
-        .replace(/[۰-۹]/g, d => "۰۱۲۳۴۵۶۷۸۹".indexOf(d))
-        .replace(/[يى]/g, "ی").replace(/ك/g, "ک")
-        .replace(/[\s\u200c]+/g, "")
-        .replace(/[،,.;؛!؟?]/g, "")
-        .toLowerCase();
+    return String(t || "").replace(/[۰-۹]/g, d => "۰۱۲۳۴۵۶۷۸۹".indexOf(d))
+        .replace(/[يى]/g, "ی").replace(/ك/g, "ک").replace(/[\s\u200c]+/g, "")
+        .replace(/[،,.;؛!؟?]/g, "").toLowerCase();
 }
-
 function renderMathIn(el) {
     if (window.renderMathInElement) {
-        try {
-            renderMathInElement(el, { delimiters: [{ left: "\\(", right: "\\)", display: false }] });
-        } catch (e) {}
+        try { renderMathInElement(el, { delimiters: [{ left: "\\(", right: "\\)", display: false }] }); } catch (e) {}
     }
 }
-
 function startGame() {
     document.getElementById("start-screen").classList.add("hidden");
     document.getElementById("game-screen").classList.remove("hidden");
-    currentIdx = 0;
-    score = 0;
-    history = [];
+    currentIdx = 0; score = 0; history = [];
     renderQuestion();
 }
-
 function renderQuestion() {
     answered = false;
-    const q = QUESTIONS[currentIdx];
-    const total = QUESTIONS.length;
-
+    const q = QUESTIONS[currentIdx], total = QUESTIONS.length;
     document.getElementById("bar-fill").style.width = ((currentIdx / total) * 100) + "%";
     document.getElementById("progress-txt").textContent = "سوال " + toFa(currentIdx + 1) + " از " + toFa(total);
     document.getElementById("score-txt").textContent = "امتیاز: " + toFa(score);
-
     const typeNames = { mcq: "چهارگزینه‌ای", tf: "صحیح / غلط", blank: "جای خالی", short: "پاسخ کوتاه" };
-    const badge = document.getElementById("type-badge");
-    badge.textContent = typeNames[q.type] || "سوال";
-
+    document.getElementById("type-badge").textContent = typeNames[q.type] || "سوال";
     const qTextEl = document.getElementById("q-text");
     qTextEl.innerHTML = q.q;
     renderMathIn(qTextEl);
-
     const optionsArea = document.getElementById("options-area");
     const inputArea = document.getElementById("input-area");
     const feedback = document.getElementById("feedback");
     const nextBtn = document.getElementById("next-btn");
-
-    feedback.className = "feedback";
-    feedback.innerHTML = "";
+    feedback.className = "feedback"; feedback.innerHTML = "";
     nextBtn.classList.add("hidden");
     optionsArea.innerHTML = "";
     inputArea.classList.add("hidden");
-
     if (q.type === "mcq" || q.type === "tf") {
         optionsArea.classList.remove("hidden");
-        const cols = q.type === "tf" ? 2 : 2;
         optionsArea.style.gridTemplateColumns = "1fr 1fr";
         q.options.forEach((opt, idx) => {
             const btn = document.createElement("button");
@@ -1121,138 +1047,97 @@ function renderQuestion() {
             badgeSpan.textContent = q.type === "tf" ? (idx === 0 ? "✓" : "✗") : (LETTERS[idx] || idx + 1);
             const txtSpan = document.createElement("span");
             txtSpan.innerHTML = opt;
-            btn.appendChild(badgeSpan);
-            btn.appendChild(txtSpan);
-            btn.onclick = () => answerChoice(idx, btn);
+            btn.appendChild(badgeSpan); btn.appendChild(txtSpan);
+            btn.onclick = () => answerChoice(idx);
             optionsArea.appendChild(btn);
             renderMathIn(btn);
         });
     } else {
         inputArea.classList.remove("hidden");
         const inp = document.getElementById("txt-answer");
-        inp.value = "";
-        inp.disabled = false;
+        inp.value = ""; inp.disabled = false;
         document.getElementById("submit-btn").disabled = false;
         setTimeout(() => inp.focus(), 150);
     }
 }
-
-function answerChoice(chosenIdx, btnEl) {
+function answerChoice(chosenIdx) {
     if (answered) return;
     answered = true;
-    const q = QUESTIONS[currentIdx];
-    const correct = q.answer;
-    const allBtns = document.querySelectorAll("#options-area .opt-btn");
-    allBtns.forEach((b, idx) => {
+    const q = QUESTIONS[currentIdx], correct = q.answer;
+    document.querySelectorAll("#options-area .opt-btn").forEach((b, idx) => {
         b.disabled = true;
         if (idx === correct) b.classList.add("correct");
         if (idx === chosenIdx && chosenIdx !== correct) b.classList.add("wrong");
     });
     const isOk = chosenIdx === correct;
     if (isOk) score++;
-    history.push({ q: q, chosen: chosenIdx, ok: isOk });
+    history.push({ q, chosen: chosenIdx, ok: isOk });
     showFeedback(isOk, q);
 }
-
 function submitTextAnswer() {
     if (answered) return;
     const inp = document.getElementById("txt-answer");
     const val = inp.value.trim();
     if (!val) return;
-    answered = true;
-    inp.disabled = true;
+    answered = true; inp.disabled = true;
     document.getElementById("submit-btn").disabled = true;
-
     const q = QUESTIONS[currentIdx];
-    const isOk = normalizeAns(val) === normalizeAns(q.answer) || normalizeAns(val).includes(normalizeAns(q.answer)) && normalizeAns(q.answer).length >= 2;
+    const isOk = normalizeAns(val) === normalizeAns(q.answer) || (normalizeAns(q.answer).length >= 2 && normalizeAns(val).includes(normalizeAns(q.answer)));
     if (isOk) score++;
-    history.push({ q: q, chosen: val, ok: isOk });
+    history.push({ q, chosen: val, ok: isOk });
     showFeedback(isOk, q);
 }
-
 function showFeedback(isOk, q) {
     const feedback = document.getElementById("feedback");
     const nextBtn = document.getElementById("next-btn");
-    const scoreTxt = document.getElementById("score-txt");
-    scoreTxt.textContent = "امتیاز: " + toFa(score);
-
+    document.getElementById("score-txt").textContent = "امتیاز: " + toFa(score);
     feedback.className = "feedback show " + (isOk ? "ok" : "no");
-    let ansText = "";
-    if (q.type === "mcq") {
-        ansText = "پاسخ درست: " + (LETTERS[q.answer] || "") + ") " + q.options[q.answer];
-    } else if (q.type === "tf") {
-        ansText = "پاسخ درست: " + q.options[q.answer];
-    } else {
-        ansText = "پاسخ نمونه: " + q.answer;
-    }
+    let ansText = q.type === "mcq" ? ("پاسخ درست: " + (LETTERS[q.answer] || "") + ") " + q.options[q.answer])
+                : q.type === "tf" ? ("پاسخ درست: " + q.options[q.answer])
+                : ("پاسخ نمونه: " + q.answer);
     let htmlFb = '<div class="ans-line">' + (isOk ? "✅ آفرین! درست بود." : "❌ اشتباه بود.") + " " + ansText + "</div>";
     if (q.explain) htmlFb += '<div class="exp-line">💡 ' + q.explain + '</div>';
     feedback.innerHTML = htmlFb;
     renderMathIn(feedback);
-
-    const total = QUESTIONS.length;
-    nextBtn.textContent = (currentIdx + 1 >= total) ? "مشاهده نتیجه نهایی 🏁" : "سوال بعدی ➡️";
+    nextBtn.textContent = (currentIdx + 1 >= QUESTIONS.length) ? "مشاهده نتیجه نهایی 🏁" : "سوال بعدی ➡️";
     nextBtn.classList.remove("hidden");
 }
-
 function nextQuestion() {
-    if (currentIdx + 1 >= QUESTIONS.length) {
-        showResult();
-        return;
-    }
+    if (currentIdx + 1 >= QUESTIONS.length) { showResult(); return; }
     currentIdx++;
     renderQuestion();
 }
-
 function showResult() {
     document.getElementById("game-screen").classList.add("hidden");
     document.getElementById("result-screen").classList.remove("hidden");
     const total = QUESTIONS.length;
     const pct = total ? Math.round((score / total) * 100) : 0;
     document.getElementById("score-big").textContent = toFa(score) + " از " + toFa(total);
-    let msg = "";
-    let trophy = "🏆";
-    if (pct >= 90) { msg = "فوق‌العاده بود! تسلط کامل داری 🌟"; trophy = "🏆"; }
-    else if (pct >= 70) { msg = "خیلی خوب بود! کمی تمرین بیشتر عالی‌اش می‌کند 👏"; trophy = "🥇"; }
-    else if (pct >= 50) { msg = "قابل قبول بود؛ سوالات اشتباه را یک بار مرور کن 💪"; trophy = "🥈"; }
-    else { msg = "نگران نباش! با تمرین دوباره قوی‌تر می‌شوی 📚"; trophy = "📖"; }
-    document.getElementById("trophy").textContent = trophy;
+    let msg = pct >= 90 ? "فوق‌العاده بود! 🌟" : pct >= 70 ? "خیلی خوب بود! 👏" : pct >= 50 ? "قابل قبول بود 💪" : "با تمرین قوی‌تر می‌شوی 📚";
+    document.getElementById("trophy").textContent = pct >= 90 ? "🏆" : pct >= 70 ? "🥇" : pct >= 50 ? "🥈" : "📖";
     document.getElementById("score-sub").textContent = "درصد موفقیت: " + toFa(pct) + "٪ — " + msg;
-
     const reviewList = document.getElementById("review-list");
     reviewList.innerHTML = "";
     history.forEach((h, i) => {
         const div = document.createElement("div");
         div.className = "review-item";
-        let rightAns = "";
-        if (h.q.type === "mcq") rightAns = (LETTERS[h.q.answer] || "") + ") " + h.q.options[h.q.answer];
-        else if (h.q.type === "tf") rightAns = h.q.options[h.q.answer];
-        else rightAns = h.q.answer;
-        div.innerHTML =
-            '<div class="ri-q">' + toFa(i + 1) + '. ' + h.q.q + '</div>' +
-            '<div class="' + (h.ok ? 'ri-a' : 'ri-w') + '">' + (h.ok ? '✅ درست' : '❌ اشتباه') + ' — پاسخ درست: ' + rightAns + '</div>';
+        let rightAns = h.q.type === "mcq" ? ((LETTERS[h.q.answer] || "") + ") " + h.q.options[h.q.answer])
+                     : h.q.type === "tf" ? h.q.options[h.q.answer] : h.q.answer;
+        div.innerHTML = '<div style="font-weight:bold;margin-bottom:4px;">' + toFa(i + 1) + ". " + h.q.q + '</div>' +
+                        '<div style="color:' + (h.ok ? "#059669" : "#DC2626") + ';">' + (h.ok ? "✅ درست" : "❌ اشتباه") + " — پاسخ درست: " + rightAns + '</div>';
         reviewList.appendChild(div);
         renderMathIn(div);
     });
     reviewList.classList.add("hidden");
 }
-
-function toggleReview() {
-    document.getElementById("review-list").classList.toggle("hidden");
-}
-
+function toggleReview() { document.getElementById("review-list").classList.toggle("hidden"); }
 function restartGame() {
     document.getElementById("result-screen").classList.add("hidden");
     document.getElementById("game-screen").classList.remove("hidden");
     startGame();
 }
-
 window.addEventListener("DOMContentLoaded", function() {
-    if (window.renderMathInElement) {
-        try {
-            renderMathInElement(document.body, { delimiters: [{ left: "\\(", right: "\\)", display: false }] });
-        } catch (e) {}
-    }
+    if (window.renderMathInElement) { try { renderMathInElement(document.body, { delimiters: [{ left: "\\(", right: "\\)", display: false }] }); } catch (e) {} }
 });
 </script>
 </body>
@@ -1262,7 +1147,6 @@ window.addEventListener("DOMContentLoaded", function() {
         html_template
         .replace("__SAFE_TITLE__", safe_title)
         .replace("__KATEX_HEAD__", KATEX_HEAD)
-        .replace("__DIFF_LABEL__", diff_label)
         .replace("__COUNT_FA__", to_fa_digits(len(questions)))
         .replace("__QUESTIONS_JSON__", questions_json)
     )
@@ -1277,11 +1161,9 @@ class DesignedCanvas(canvas.Canvas):
         canvas.Canvas.__init__(self, *args, **kwargs)
         self._saved_page_states = []
         self.footer_subject = footer_subject
-
     def showPage(self):
         self._saved_page_states.append(dict(self.__dict__))
         self._startPage()
-
     def save(self):
         self._saved_page_states.append(dict(self.__dict__))
         num_pages = len(self._saved_page_states)
@@ -1290,7 +1172,6 @@ class DesignedCanvas(canvas.Canvas):
             self._draw_footer(num_pages)
             canvas.Canvas.showPage(self)
         canvas.Canvas.save(self)
-
     def _draw_footer(self, page_count):
         W, H = A4
         margin = 40
@@ -1340,13 +1221,10 @@ def draw_info_card(c, top_y, school_name="آموزشگاه"):
     card_h = 58
     y_card = top_y - card_h
     draw_rounded_box(c, margin + 2, y_card - 2, W - 2 * margin, card_h, r=10, fill_color=COLOR_SHADOW)
-    draw_rounded_box(c, margin, y_card, W - 2 * margin, card_h, r=10,
-                     fill_color=COLOR_LIGHT_BG, stroke_color=COLOR_BORDER, line_width=0.8)
-    c.setFillColor(COLOR_PRIMARY)
-    c.setFont(MATH_FONT_BOLD, 10)
+    draw_rounded_box(c, margin, y_card, W - 2 * margin, card_h, r=10, fill_color=COLOR_LIGHT_BG, stroke_color=COLOR_BORDER, line_width=0.8)
+    c.setFillColor(COLOR_PRIMARY); c.setFont(MATH_FONT_BOLD, 10)
     c.drawRightString(W - margin - 14, y_card + 35, fa(f"نام آموزشگاه: {school_name}"))
-    c.setFillColor(COLOR_TEXT)
-    c.setFont(MATH_FONT_REG, 10)
+    c.setFillColor(COLOR_TEXT); c.setFont(MATH_FONT_REG, 10)
     c.drawString(margin + 14, y_card + 35, fa("نام و نام خانوادگی: .............................."))
     c.setFont(MATH_FONT_REG, 9.5)
     c.drawRightString(W - margin - 14, y_card + 13, fa("تاریخ آزمون: ....... / ....... / ۱۴۰"))
@@ -1354,12 +1232,7 @@ def draw_info_card(c, top_y, school_name="آموزشگاه"):
     c.drawString(margin + 14, y_card + 13, fa("نمره: .................."))
     return y_card - 18
 
-TYPE_TAG_LABELS = {
-    "mcq": "چهارگزینه‌ای",
-    "tf": "صحیح / غلط",
-    "blank": "جای خالی",
-    "short": "پاسخ کوتاه",
-}
+TYPE_TAG_LABELS = {"mcq": "چهارگزینه‌ای", "tf": "صحیح / غلط", "blank": "جای خالی", "short": "پاسخ کوتاه"}
 
 def draw_question_block(c, y, idx, q):
     W, H = A4
@@ -1367,28 +1240,21 @@ def draw_question_block(c, y, idx, q):
     right_x = W - margin
     left_x = margin
     inner_w = W - 2 * margin
-
     qtype = q.get("type", "mcq")
     q_text = q["q"]
     options = q.get("options", [])
-
     q_lines = wrap_mixed_lines(q_text, MATH_FONT_BOLD, 10.8, inner_w - 82, c)
     q_line_heights = [line_height_for(l, 10.8) for l in q_lines]
     q_block_h = sum(q_line_heights) + 14
-
     col_gap = 16
     col_w = (inner_w - col_gap) / 2
     text_max_w = col_w - 42
-    opt_lines_list = []
-    opt_heights_list = []
+    opt_lines_list, opt_heights_list = [], []
     two_col_mode = False
-
     if qtype in ("mcq", "tf"):
         opt_lines_list = [wrap_mixed_lines(opt, MATH_FONT_REG, 10, text_max_w, c) for opt in options]
         opt_heights_list = [[line_height_for(l, 10) for l in ol] for ol in opt_lines_list]
-        max_nlines = max(len(ol) for ol in opt_lines_list)
-        two_col_mode = (max_nlines <= 2)
-
+        two_col_mode = max(len(ol) for ol in opt_lines_list) <= 2
     if qtype in ("mcq", "tf"):
         if two_col_mode:
             rows = [(0, 1), (2, 3)] if len(options) == 4 else [(0, 1)]
@@ -1399,111 +1265,79 @@ def draw_question_block(c, y, idx, q):
         opt_area_h = 28
     else:
         opt_area_h = 48
-
     total_h = q_block_h + opt_area_h + 14
     if y - total_h < 65:
-        c.showPage()
-        y = H - 55
-
+        c.showPage(); y = H - 55
     draw_rounded_box(c, left_x + 2, y - total_h - 2, inner_w, total_h, r=10, fill_color=COLOR_SHADOW)
-    draw_rounded_box(c, left_x, y - total_h, inner_w, total_h, r=10,
-                     fill_color=COLOR_WHITE, stroke_color=COLOR_BORDER, line_width=0.7)
-
+    draw_rounded_box(c, left_x, y - total_h, inner_w, total_h, r=10, fill_color=COLOR_WHITE, stroke_color=COLOR_BORDER, line_width=0.7)
     cx = right_x - 18; cy = y - 19
     c.setFillColor(COLOR_PRIMARY); c.circle(cx, cy, 11, stroke=0, fill=1)
     c.setFillColor(COLOR_WHITE); c.setFont(MATH_FONT_BOLD, 10.5)
     c.drawCentredString(cx, cy - 3.5, fa(str(idx)))
-
     tag = TYPE_TAG_LABELS.get(qtype, "")
     if tag:
-        c.setFont(MATH_FONT_REG, 7.8)
-        c.setFillColor(COLOR_MUTED)
+        c.setFont(MATH_FONT_REG, 7.8); c.setFillColor(COLOR_MUTED)
         c.drawRightString(right_x - 36, cy + 2, fa(f"({tag})"))
-
     ty = y - 12
     for line, lh in zip(q_lines, q_line_heights):
-        y_center = ty - lh / 2
-        draw_mixed_line(c, right_x - 38, y_center, line, MATH_FONT_BOLD, 10.8)
+        draw_mixed_line(c, right_x - 38, ty - lh / 2, line, MATH_FONT_BOLD, 10.8)
         ty -= lh
-
     ty = y - q_block_h - 4
-
     if qtype in ("mcq", "tf") and options:
         if two_col_mode:
-            bx_r = right_x - 6 - col_w
-            bx_l = left_x + 6
+            bx_r = right_x - 6 - col_w; bx_l = left_x + 6
             rows = [(0, 1), (2, 3)] if len(options) == 4 else [(0, 1)]
             for row_opts in rows:
                 row_h = max(sum(opt_heights_list[row_opts[0]]), sum(opt_heights_list[row_opts[1]])) + 10
                 row_y = ty - row_h
                 for col_i, opt_i in enumerate(row_opts):
                     bx = bx_r if col_i == 0 else bx_l
-                    draw_rounded_box(c, bx, row_y, col_w, row_h - 2, r=7,
-                                     fill_color=COLOR_BLUE_BG, stroke_color=COLOR_BLUE_BORDER, line_width=0.7)
-                    badge_cx = bx + col_w - 17
-                    badge_cy = row_y + (row_h - 2) / 2
+                    draw_rounded_box(c, bx, row_y, col_w, row_h - 2, r=7, fill_color=COLOR_BLUE_BG, stroke_color=COLOR_BLUE_BORDER, line_width=0.7)
+                    badge_cx = bx + col_w - 17; badge_cy = row_y + (row_h - 2) / 2
                     c.setFillColor(COLOR_ACCENT); c.circle(badge_cx, badge_cy, 9, stroke=0, fill=1)
                     c.setFillColor(COLOR_WHITE); c.setFont(MATH_FONT_BOLD, 9.5)
                     c.drawCentredString(badge_cx, badge_cy - 3.2, fa(OPTION_LETTERS[opt_i]))
-
-                    lines = opt_lines_list[opt_i]
-                    hs = opt_heights_list[opt_i]
-                    total_lh = sum(hs)
-                    box_center_y = row_y + (row_h - 2) / 2
-                    cur_top = box_center_y + total_lh / 2
+                    lines = opt_lines_list[opt_i]; hs = opt_heights_list[opt_i]
+                    cur_top = row_y + (row_h - 2) / 2 + sum(hs) / 2
                     ly = cur_top
                     for line, lh in zip(lines, hs):
-                        y_center = ly - lh / 2
-                        draw_mixed_line(c, bx + col_w - 32, y_center, line, MATH_FONT_REG, 10)
+                        draw_mixed_line(c, bx + col_w - 32, ly - lh / 2, line, MATH_FONT_REG, 10)
                         ly -= lh
                 ty -= row_h + 6
         else:
             for opt_i, lines in enumerate(opt_lines_list):
-                hs = opt_heights_list[opt_i]
-                box_h = sum(hs) + 10
-                bx = left_x + 6
-                bw = inner_w - 12
-                box_y = ty - box_h
-                draw_rounded_box(c, bx, box_y, bw, box_h - 2, r=7,
-                                 fill_color=COLOR_BLUE_BG, stroke_color=COLOR_BLUE_BORDER, line_width=0.7)
-                badge_cx = bx + bw - 17
-                badge_cy = box_y + (box_h - 2) / 2
+                hs = opt_heights_list[opt_i]; box_h = sum(hs) + 10
+                bx = left_x + 6; bw = inner_w - 12; box_y = ty - box_h
+                draw_rounded_box(c, bx, box_y, bw, box_h - 2, r=7, fill_color=COLOR_BLUE_BG, stroke_color=COLOR_BLUE_BORDER, line_width=0.7)
+                badge_cx = bx + bw - 17; badge_cy = box_y + (box_h - 2) / 2
                 c.setFillColor(COLOR_ACCENT); c.circle(badge_cx, badge_cy, 9, stroke=0, fill=1)
                 c.setFillColor(COLOR_WHITE); c.setFont(MATH_FONT_BOLD, 9.5)
                 c.drawCentredString(badge_cx, badge_cy - 3.2, fa(OPTION_LETTERS[opt_i]))
-                total_lh = sum(hs)
-                box_center_y = box_y + (box_h - 2) / 2
-                cur_top = box_center_y + total_lh / 2
+                cur_top = box_y + (box_h - 2) / 2 + sum(hs) / 2
                 ly = cur_top
                 for line, lh in zip(lines, hs):
-                    y_center = ly - lh / 2
-                    draw_mixed_line(c, bx + bw - 32, y_center, line, MATH_FONT_REG, 10)
+                    draw_mixed_line(c, bx + bw - 32, ly - lh / 2, line, MATH_FONT_REG, 10)
                     ly -= lh
                 ty -= box_h + 4
     elif qtype == "blank":
         bx = left_x + 8; bw = inner_w - 16; bh = 24
-        draw_rounded_box(c, bx, ty - bh, bw, bh - 2, r=6,
-                         fill_color=COLOR_GREEN_BG, stroke_color=COLOR_GREEN_BORDER, line_width=0.7)
+        draw_rounded_box(c, bx, ty - bh, bw, bh - 2, r=6, fill_color=COLOR_GREEN_BG, stroke_color=COLOR_GREEN_BORDER, line_width=0.7)
         c.setFillColor(COLOR_MUTED); c.setFont(MATH_FONT_REG, 9.5)
         c.drawRightString(right_x - 18, ty - 15, fa("پاسخ: .................................................."))
     else:
         bx = left_x + 8; bw = inner_w - 16; bh = 44
-        draw_rounded_box(c, bx, ty - bh, bw, bh - 2, r=6,
-                         fill_color=COLOR_LIGHT_BG, stroke_color=COLOR_BORDER, line_width=0.6)
+        draw_rounded_box(c, bx, ty - bh, bw, bh - 2, r=6, fill_color=COLOR_LIGHT_BG, stroke_color=COLOR_BORDER, line_width=0.6)
         c.setFillColor(COLOR_MUTED); c.setFont(MATH_FONT_REG, 9.2)
         c.drawRightString(right_x - 18, ty - 14, fa("پاسخ خود را بنویسید:"))
         c.setStrokeColor(COLOR_BORDER); c.setLineWidth(0.5)
         c.line(left_x + 18, ty - 24, right_x - 18, ty - 24)
         c.line(left_x + 18, ty - 36, right_x - 18, ty - 36)
-
     return y - total_h - 12
 
 def draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title, school_name="آموزشگاه"):
     W, H = A4
     margin = 40
-    left_x = margin
-    right_x = W - margin
-    inner_w = W - 2 * margin
+    left_x = margin; right_x = W - margin; inner_w = W - 2 * margin
     c.showPage()
     y = draw_page_header(c, f"{subject_label} - پاسخنامه", grade_label, chapter_title)
     y = draw_info_card(c, y, school_name)
@@ -1512,34 +1346,25 @@ def draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title
     c.setStrokeColor(COLOR_GOLD); c.setLineWidth(1.5)
     c.line(right_x - 120, y - 15, right_x, y - 15)
     y -= 28
-
-    # خلاصه کلیدها برای تستی/صحیح‌غلط
     cols = 5; cell_gap = 8
-    cell_w = (inner_w - (cols - 1) * cell_gap) / cols
-    cell_h = 28
+    cell_w = (inner_w - (cols - 1) * cell_gap) / cols; cell_h = 28
     quick_items = []
     for i, q in enumerate(questions):
         if q.get("type") in ("mcq", "tf"):
-            if q["type"] == "mcq":
-                val = OPTION_LETTERS[q["answer"]]
-            else:
-                val = "صحیح" if q["answer"] == 0 else "غلط"
+            val = OPTION_LETTERS[q["answer"]] if q["type"] == "mcq" else ("صحیح" if q["answer"] == 0 else "غلط")
             quick_items.append((i, val))
-
     if quick_items:
         for idx_quick, (qi, val) in enumerate(quick_items):
             col = idx_quick % cols; row = idx_quick // cols
             x = right_x - (col + 1) * cell_w - col * cell_gap
             cy = y - row * (cell_h + cell_gap) - cell_h
-            draw_rounded_box(c, x, cy, cell_w, cell_h, r=6,
-                             fill_color=COLOR_GREEN_BG, stroke_color=COLOR_GREEN_BORDER, line_width=0.8)
+            draw_rounded_box(c, x, cy, cell_w, cell_h, r=6, fill_color=COLOR_GREEN_BG, stroke_color=COLOR_GREEN_BORDER, line_width=0.8)
             c.setFillColor(COLOR_MUTED); c.setFont(MATH_FONT_REG, 8.2)
             c.drawRightString(x + cell_w - 5, cy + 9, fa(f"سوال {qi+1}"))
             c.setFillColor(COLOR_GREEN); c.setFont(MATH_FONT_BOLD, 10.5)
             c.drawCentredString(x + cell_w / 2, cy + 8, fa(val))
         rows_used = (len(quick_items) + cols - 1) // cols
         y -= rows_used * (cell_h + cell_gap) + 24
-
     if y < 130:
         c.showPage()
         y = draw_page_header(c, f"{subject_label} - پاسخ تشریحی", grade_label, chapter_title) - 10
@@ -1548,13 +1373,10 @@ def draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title
     c.setStrokeColor(COLOR_GOLD); c.setLineWidth(1.5)
     c.line(right_x - 120, y - 15, right_x, y - 15)
     y -= 30
-
     for i, q in enumerate(questions, 1):
         qtype = q.get("type", "mcq")
         q_lines = wrap_mixed_lines(q["q"], MATH_FONT_BOLD, 10.2, inner_w - 54, c)
-        q_hs = [line_height_for(l, 10.2) for l in q_lines]
-        q_h = sum(q_hs)
-
+        q_hs = [line_height_for(l, 10.2) for l in q_lines]; q_h = sum(q_hs)
         if qtype == "mcq":
             ans_text = f"گزینه صحیح: {OPTION_LETTERS[q['answer']]}) {q['options'][q['answer']]}"
         elif qtype == "tf":
@@ -1563,56 +1385,41 @@ def draw_answer_key_page(c, questions, subject_label, grade_label, chapter_title
             ans_text = f"پاسخ: {q['answer']}"
         else:
             ans_text = f"پاسخ نمونه: {q['answer']}"
-
         ans_lines = wrap_mixed_lines(ans_text, MATH_FONT_BOLD, 9.8, inner_w - 54, c)
-        ans_hs = [line_height_for(l, 9.8) for l in ans_lines]
-        ans_h = sum(ans_hs)
-
+        ans_hs = [line_height_for(l, 9.8) for l in ans_lines]; ans_h = sum(ans_hs)
         explain = q.get("explain", "")
         exp_text = f"توضیح: {explain}" if explain else ""
         exp_lines = wrap_mixed_lines(exp_text, MATH_FONT_REG, 9.2, inner_w - 54, c) if exp_text else []
-        exp_hs = [line_height_for(l, 9.2) for l in exp_lines]
-        exp_h = sum(exp_hs)
-
+        exp_hs = [line_height_for(l, 9.2) for l in exp_lines]; exp_h = sum(exp_hs)
         card_h = max(q_h + 14, 34) + ans_h + 14 + (exp_h + 10 if exp_lines else 0) + 14
         if y - card_h < 70:
             c.showPage()
             y = draw_page_header(c, f"{subject_label} - پاسخ تشریحی", grade_label, chapter_title) - 10
-
         draw_rounded_box(c, left_x + 2, y - card_h - 2, inner_w, card_h, r=10, fill_color=COLOR_SHADOW)
-        draw_rounded_box(c, left_x, y - card_h, inner_w, card_h, r=10,
-                         fill_color=COLOR_LIGHT_BG, stroke_color=COLOR_BORDER, line_width=0.7)
+        draw_rounded_box(c, left_x, y - card_h, inner_w, card_h, r=10, fill_color=COLOR_LIGHT_BG, stroke_color=COLOR_BORDER, line_width=0.7)
         cx = right_x - 16; cy = y - 17
         c.setFillColor(COLOR_PRIMARY); c.circle(cx, cy, 9.5, stroke=0, fill=1)
         c.setFillColor(COLOR_WHITE); c.setFont(MATH_FONT_BOLD, 9.5)
         c.drawCentredString(cx, cy - 3.2, fa(str(i)))
-
         ty = y - 12
         for line, lh in zip(q_lines, q_hs):
-            y_center = ty - lh / 2
-            draw_mixed_line(c, right_x - 34, y_center, line, MATH_FONT_BOLD, 10.2)
+            draw_mixed_line(c, right_x - 34, ty - lh / 2, line, MATH_FONT_BOLD, 10.2)
             ty -= lh
         ty -= 4
-
         ans_box_h = ans_h + 10
-        draw_rounded_box(c, left_x + 10, ty - ans_box_h, inner_w - 20, ans_box_h, r=6,
-                         fill_color=COLOR_GREEN_BG, stroke_color=COLOR_GREEN_BORDER, line_width=0.7)
+        draw_rounded_box(c, left_x + 10, ty - ans_box_h, inner_w - 20, ans_box_h, r=6, fill_color=COLOR_GREEN_BG, stroke_color=COLOR_GREEN_BORDER, line_width=0.7)
         ly = ty - 4
         for line, lh in zip(ans_lines, ans_hs):
-            y_center = ly - lh / 2
-            draw_mixed_line(c, right_x - 18, y_center, line, MATH_FONT_BOLD, 9.8, color=COLOR_GREEN)
+            draw_mixed_line(c, right_x - 18, ly - lh / 2, line, MATH_FONT_BOLD, 9.8, color=COLOR_GREEN)
             ly -= lh
         ty -= ans_box_h + 6
-
         if exp_lines:
             c.setFillColor(COLOR_MUTED)
             ly = ty - 4
             for line, lh in zip(exp_lines, exp_hs):
-                y_center = ly - lh / 2
-                draw_mixed_line(c, right_x - 18, y_center, line, MATH_FONT_REG, 9.2, color=COLOR_MUTED)
+                draw_mixed_line(c, right_x - 18, ly - lh / 2, line, MATH_FONT_REG, 9.2, color=COLOR_MUTED)
                 ly -= lh
             ty = ly
-
         y -= card_h + 12
 
 def create_quiz_pdf(out_path, grade_label, subject_label, chapter_title, questions, school_name="آموزشگاه", difficulty_label=""):
@@ -1640,27 +1447,28 @@ def tg_math_text(text):
     s = MATH_TOKEN_PAT.sub(repl, s)
     return to_fa_digits(s)
 
-# ---------------- منوها و مراحل ----------------
+# ---------------- منوها ----------------
+
+def build_mode_keyboard(subj_key, grade, ref):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🎮 بازی تعاملی", callback_data=f"mode:game:{subj_key}:{grade}:{ref}")],
+        [InlineKeyboardButton("📝 آزمون تعاملی در تلگرام", callback_data=f"mode:tg:{subj_key}:{grade}:{ref}")],
+        [InlineKeyboardButton("📄 نمونه سوال", callback_data=f"mode:pdf:{subj_key}:{grade}:{ref}")],
+        [InlineKeyboardButton("📘 خلاصه", callback_data=f"mode:sum:{subj_key}:{grade}:{ref}")],
+    ])
 
 async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ctx.user_data.clear()
     kb_inline = [[InlineKeyboardButton("ورود به ربات طراحی سوال هوشمند", callback_data="enter")]]
     await update.message.reply_text(
-        "🌟 به ربات طراحی سوال هوشمند خوش آمدید\n\n"
-        "از منوی پایین صفحه می‌توانید هر زمان بخش مورد نظر را انتخاب کنید.",
+        "🌟 به ربات طراحی سوال هوشمند خوش آمدید\n\nاز منوی پایین صفحه می‌توانید هر زمان بخش مورد نظر را انتخاب کنید.",
         reply_markup=main_menu_keyboard(update.effective_user.id)
     )
-    await update.message.reply_text(
-        "برای شروع سریع روی دکمه زیر بزنید:",
-        reply_markup=InlineKeyboardMarkup(kb_inline)
-    )
+    await update.message.reply_text("برای شروع سریع روی دکمه زیر بزنید:", reply_markup=InlineKeyboardMarkup(kb_inline))
 
 async def menu_home(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ctx.user_data.clear()
-    await update.message.reply_text(
-        "🏠 منوی اصلی\nاز دکمه‌های پایین صفحه یکی را انتخاب کنید:",
-        reply_markup=main_menu_keyboard(update.effective_user.id)
-    )
+    await update.message.reply_text("🏠 منوی اصلی\nاز دکمه‌های پایین صفحه یکی را انتخاب کنید:", reply_markup=main_menu_keyboard(update.effective_user.id))
 
 async def menu_books(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ctx.user_data.clear()
@@ -1688,8 +1496,7 @@ async def menu_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "• 🔢 محتوای یک صفحه خاص: شماره صفحه PDF را وارد کنید.\n"
         "• /start: ریست کامل.\n\n"
         "برای هر فصل یا صفحه می‌توانید:\n"
-        "🎮 بازی تعاملی HTML، 📝 آزمون تلگرامی، 📄 دفترچه PDF و 📘 خلاصه HTML بسازید.\n"
-        "سوالات شامل تستی، صحیح/غلط، جای خالی، پاسخ کوتاه و ترکیبی در سه سطح آسان، متوسط و دشوار است."
+        "🎮 بازی تعاملی، 📝 آزمون تعاملی در تلگرام، 📄 نمونه سوال و 📘 خلاصه بسازید."
     )
     await update.message.reply_text(txt, reply_markup=main_menu_keyboard(update.effective_user.id))
 
@@ -1698,10 +1505,7 @@ async def show_home(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     kb = [[InlineKeyboardButton("ورود به ربات طراحی سوال هوشمند", callback_data="enter")]]
     if is_admin(q.from_user.id):
         kb.append([InlineKeyboardButton("🛠 پنل مدیریت", callback_data="admin_panel")])
-    await q.edit_message_text(
-        "🌟 به ربات طراحی سوال هوشمند خوش آمدید\nبرای شروع روی دکمه زیر بزنید:",
-        reply_markup=InlineKeyboardMarkup(kb)
-    )
+    await q.edit_message_text("🌟 به ربات طراحی سوال هوشمند خوش آمدید\nبرای شروع روی دکمه زیر بزنید:", reply_markup=InlineKeyboardMarkup(kb))
 
 async def on_enter(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query; await q.answer()
@@ -1725,10 +1529,7 @@ async def on_grade(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("تعلیمات اجتماعی", callback_data=f"subj:social:{grade}")],
         [InlineKeyboardButton("🔙 بازگشت", callback_data="enter")],
     ]
-    await q.edit_message_text(
-        f"{GRADE_NAMES[grade]} انتخاب شد.\nدرس مورد نظر را انتخاب کنید:",
-        reply_markup=InlineKeyboardMarkup(kb)
-    )
+    await q.edit_message_text(f"{GRADE_NAMES[grade]} انتخاب شد.\nدرس مورد نظر را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb))
 
 async def on_subject(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query; await q.answer()
@@ -1749,104 +1550,112 @@ async def on_subject(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return
     kb = [[InlineKeyboardButton(ch["title"], callback_data=f"ch:{subj_key}:{grade}:{i}")] for i, ch in enumerate(chapters)]
     kb.append([InlineKeyboardButton("🔙 بازگشت به درس‌ها", callback_data=f"grade:{grade}")])
-    await q.edit_message_text(
-        f"کتاب {subj_label} {GRADE_NAMES[grade]}\nفصل مورد نظر را انتخاب کنید:",
-        reply_markup=InlineKeyboardMarkup(kb)
-    )
-
-def build_mode_keyboard(subj_key, grade, ref):
-    kb = [
-        [InlineKeyboardButton("🎮 بازی تعاملی HTML", callback_data=f"mode:game:{subj_key}:{grade}:{ref}")],
-        [InlineKeyboardButton("📝 آزمون تعاملی در تلگرام", callback_data=f"mode:tg:{subj_key}:{grade}:{ref}")],
-        [InlineKeyboardButton("📄 ساخت دفترچه PDF", callback_data=f"mode:pdf:{subj_key}:{grade}:{ref}")],
-        [InlineKeyboardButton("📘 خلاصه HTML تعاملی", callback_data=f"mode:sum:{subj_key}:{grade}:{ref}")],
-    ]
-    return InlineKeyboardMarkup(kb)
+    await q.edit_message_text(f"کتاب {subj_label} {GRADE_NAMES[grade]}\nفصل مورد نظر را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb))
 
 async def on_chapter(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query; await q.answer()
     _, subj_key, grade_str, idx_str = q.data.split(":")
     grade = int(grade_str); idx = int(idx_str)
     ref = f"c{idx}"
-    kb = build_mode_keyboard(subj_key, grade, ref)
-    kb.inline_keyboard.append([InlineKeyboardButton("🔙 بازگشت به فصل‌ها", callback_data=f"subj:{subj_key}:{grade}")])
-    await q.edit_message_text("چه نوع محتوایی می‌خواهید؟", reply_markup=kb)
+    # ساخت منوی امکانات
+    rows = [
+        [InlineKeyboardButton("🎮 بازی تعاملی", callback_data=f"mode:game:{subj_key}:{grade}:{ref}")],
+        [InlineKeyboardButton("📝 آزمون تعاملی در تلگرام", callback_data=f"mode:tg:{subj_key}:{grade}:{ref}")],
+        [InlineKeyboardButton("📄 نمونه سوال", callback_data=f"mode:pdf:{subj_key}:{grade}:{ref}")],
+        [InlineKeyboardButton("📘 خلاصه", callback_data=f"mode:sum:{subj_key}:{grade}:{ref}")],
+        [InlineKeyboardButton("🔙 بازگشت به فصل‌ها", callback_data=f"subj:{subj_key}:{grade}")],
+    ]
+    await q.edit_message_text("چه نوع محتوایی می‌خواهید؟", reply_markup=InlineKeyboardMarkup(rows))
+
+async def show_mode_keyboard_again(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query; await q.answer()
+    _, subj_key, grade_str, ref = q.data.split(":")
+    grade = int(grade_str)
+    rows = [
+        [InlineKeyboardButton("🎮 بازی تعاملی", callback_data=f"mode:game:{subj_key}:{grade}:{ref}")],
+        [InlineKeyboardButton("📝 آزمون تعاملی در تلگرام", callback_data=f"mode:tg:{subj_key}:{grade}:{ref}")],
+        [InlineKeyboardButton("📄 نمونه سوال", callback_data=f"mode:pdf:{subj_key}:{grade}:{ref}")],
+        [InlineKeyboardButton("📘 خلاصه", callback_data=f"mode:sum:{subj_key}:{grade}:{ref}")],
+    ]
+    await q.edit_message_text("چه نوع محتوایی می‌خواهید؟", reply_markup=InlineKeyboardMarkup(rows))
+
+# ---------------- جریان انتخاب سطح/نوع/تعداد ----------------
 
 async def on_mode_choice(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query; await q.answer()
-    _, mode, subj_key, grade_str, ref = q.data.split(":")
+    parts = q.data.split(":")
+    if len(parts) != 5:
+        await q.edit_message_text("درخواست نامعتبر است.")
+        return
+    _, mode, subj_key, grade_str, ref = parts
     grade = int(grade_str)
 
     if mode == "sum":
-        await q.edit_message_text("در حال آماده‌سازی خلاصه HTML... ⏳")
+        await q.edit_message_text("در حال آماده‌سازی خلاصه... ⏳")
         await send_summary_by_ref(update, ctx, grade, subj_key, ref)
         return
 
-    title_map = {"game": "🎮 بازی تعاملی HTML", "tg": "📝 آزمون تلگرامی", "pdf": "📄 دفترچه PDF"}
+    if mode == "game":
+        # بدون سطح‌بندی: مستقیم به نوع سوال
+        await show_qtype_keyboard(q, subj_key, grade, ref, diff="m", mode="game")
+        return
+
+    # tg یا pdf: انتخاب سطح
     kb = [
         [
             InlineKeyboardButton("🟢 آسان", callback_data=f"diff:e:{mode}:{subj_key}:{grade}:{ref}"),
             InlineKeyboardButton("🟡 متوسط", callback_data=f"diff:m:{mode}:{subj_key}:{grade}:{ref}"),
             InlineKeyboardButton("🔴 دشوار", callback_data=f"diff:h:{mode}:{subj_key}:{grade}:{ref}"),
         ],
-        [InlineKeyboardButton("🔙 بازگشت", callback_data=f"ch:{subj_key}:{grade}:{ref[1:]}")],
+        [InlineKeyboardButton("🔙 بازگشت", callback_data=f"mback:{subj_key}:{grade}:{ref}")],
     ]
-    await q.edit_message_text(
-        f"{title_map.get(mode, mode)}\nسطح دشواری را انتخاب کنید:",
-        reply_markup=InlineKeyboardMarkup(kb)
-    )
+    await q.edit_message_text(f"{MODE_LABELS.get(mode, mode)}\nسطح دشواری را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb))
 
 async def on_difficulty_choice(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query; await q.answer()
     _, diff, mode, subj_key, grade_str, ref = q.data.split(":")
     grade = int(grade_str)
+    await show_qtype_keyboard(q, subj_key, grade, ref, diff=diff, mode=mode)
 
+async def show_qtype_keyboard(q, subj_key, grade, ref, diff, mode):
     kb = [
         [InlineKeyboardButton("تستی (چهارگزینه‌ای)", callback_data=f"qt:mcq:{diff}:{mode}:{subj_key}:{grade}:{ref}")],
         [InlineKeyboardButton("صحیح / غلط", callback_data=f"qt:tf:{diff}:{mode}:{subj_key}:{grade}:{ref}")],
         [InlineKeyboardButton("جای خالی", callback_data=f"qt:blank:{diff}:{mode}:{subj_key}:{grade}:{ref}")],
         [InlineKeyboardButton("پاسخ کوتاه", callback_data=f"qt:short:{diff}:{mode}:{subj_key}:{grade}:{ref}")],
         [InlineKeyboardButton("🧩 ترکیبی (همه انواع)", callback_data=f"qt:mix:{diff}:{mode}:{subj_key}:{grade}:{ref}")],
-        [InlineKeyboardButton("🔙 بازگشت به سطح", callback_data=f"mode:{mode}:{subj_key}:{grade}:{ref}")],
     ]
-    await q.edit_message_text(
-        f"سطح: {DIFF_LABELS.get(diff, diff)}\nنوع سوال را انتخاب کنید:",
-        reply_markup=InlineKeyboardMarkup(kb)
-    )
+    if mode == "game":
+        kb.append([InlineKeyboardButton("🔙 بازگشت", callback_data=f"mback:{subj_key}:{grade}:{ref}")])
+        header = "نوع سوال را انتخاب کنید:"
+    else:
+        kb.append([InlineKeyboardButton("🔙 بازگشت به سطح", callback_data=f"mode:{mode}:{subj_key}:{grade}:{ref}")])
+        header = f"سطح: {DIFF_LABELS.get(diff, diff)}\nنوع سوال را انتخاب کنید:"
+    await q.edit_message_text(header, reply_markup=InlineKeyboardMarkup(kb))
 
 async def on_qtype_choice(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query; await q.answer()
     _, qt, diff, mode, subj_key, grade_str, ref = q.data.split(":")
     grade = int(grade_str)
-
+    counts = [5, 8] if mode == "game" else [5, 10, 15]
+    row = [InlineKeyboardButton(f"{to_fa_digits(n)} سوال", callback_data=f"qn:{n}:{qt}:{diff}:{mode}:{subj_key}:{grade}:{ref}") for n in counts]
     if mode == "game":
-        counts = [5, 8]
+        back_cb = f"mode:game:{subj_key}:{grade}:{ref}"
     else:
-        counts = [5, 10, 15]
-
-    row = []
-    for n in counts:
-        row.append(InlineKeyboardButton(f"{to_fa_digits(n)} سوال", callback_data=f"qn:{n}:{qt}:{diff}:{mode}:{subj_key}:{grade}:{ref}"))
-    kb = [row, [InlineKeyboardButton("🔙 بازگشت به نوع سوال", callback_data=f"diff:{diff}:{mode}:{subj_key}:{grade}:{ref}")]]
-    await q.edit_message_text(
-        f"سطح: {DIFF_LABELS.get(diff, diff)} | نوع: {QTYPE_LABELS.get(qt, qt)}\nتعداد سوال را انتخاب کنید:",
-        reply_markup=InlineKeyboardMarkup(kb)
-    )
+        back_cb = f"mode:{mode}:{subj_key}:{grade}:{ref}"
+    kb = [row, [InlineKeyboardButton("🔙 بازگشت", callback_data=back_cb)]]
+    await q.edit_message_text(f"نوع: {QTYPE_LABELS.get(qt, qt)}\nتعداد سوال را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb))
 
 async def on_qnum_final(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query; await q.answer()
     _, n_str, qt, diff, mode, subj_key, grade_str, ref = q.data.split(":")
     n = int(n_str); grade = int(grade_str)
     subj_label = SUBJECTS[subj_key]["label"]
-
-    await q.edit_message_text(
-        f"در حال ساخت {to_fa_digits(n)} سوال ({QTYPE_LABELS.get(qt, qt)} — {DIFF_LABELS.get(diff, diff)})... ⏳"
-    )
+    diff_text = DIFF_LABELS.get(diff, "متوسط")
+    await q.edit_message_text(f"در حال ساخت {to_fa_digits(n)} سوال ({QTYPE_LABELS.get(qt, qt)} — {diff_text})... ⏳")
     try:
         content = await asyncio.to_thread(get_ref_content, subj_key, grade, ref)
-        questions = await asyncio.to_thread(
-            generate_questions_mixed, grade, subj_label, content["title"], content["text"], n, diff, qt
-        )
+        questions = await asyncio.to_thread(generate_questions_mixed, grade, subj_label, content["title"], content["text"], n, diff, qt)
     except Exception as e:
         await q.edit_message_text(f"خطا در تولید سوال: {str(e)[:120]}")
         return
@@ -1855,26 +1664,26 @@ async def on_qnum_final(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return
 
     if mode == "pdf":
-        await q.edit_message_text("در حال صفحه‌آرایی حرفه‌ای و ساخت فایل PDF... ⏳")
+        await q.edit_message_text("در حال صفحه‌آرایی و ساخت فایل PDF... ⏳")
         try:
             pdf_out = f"cache/quiz_{update.effective_chat.id}.pdf"
             await asyncio.to_thread(
                 create_quiz_pdf, pdf_out,
                 GRADE_NAMES[grade], subj_label, content["title"], questions,
-                RUNTIME_SETTINGS["school_name"], DIFF_LABELS.get(diff, "")
+                RUNTIME_SETTINGS["school_name"], diff_text
             )
         except Exception as e:
             await q.edit_message_text(f"خطا در ساخت PDF: {e}")
             return
-        await q.edit_message_text(f"✅ {to_fa_digits(len(questions))} سوال طراحی شد و PDF آماده است.")
+        await q.edit_message_text(f"✅ {to_fa_digits(len(questions))} سوال طراحی شد و نمونه سوال آماده است.")
         with open(pdf_out, "rb") as f:
             await update.effective_chat.send_document(
                 document=f,
-                filename=f"quiz_{GRADE_NAMES[grade]}_{subj_label}_{diff}.pdf",
-                caption=f"📚 {subj_label} - {GRADE_NAMES[grade]}\n📖 {content['title']}\n🎯 {DIFF_LABELS.get(diff, '')} | {QTYPE_LABELS.get(qt, qt)}"
+                filename=f"نمونه_سوال_{GRADE_NAMES[grade]}_{subj_label}_{diff}.pdf",
+                caption=f"📚 {subj_label} - {GRADE_NAMES[grade]}\n📖 {content['title']}\n🎯 {diff_text} | {QTYPE_LABELS.get(qt, qt)}"
             )
     elif mode == "game":
-        await q.edit_message_text("در حال ساخت بازی تعاملی HTML... ⏳")
+        await q.edit_message_text("در حال ساخت بازی تعاملی... ⏳")
         try:
             safe_name = re.sub(r"[^\w\u0600-\u06FF]+", "_", content["title"])[:35]
             html_out = f"cache/game_{update.effective_chat.id}_{safe_name}.html"
@@ -1883,9 +1692,9 @@ async def on_qnum_final(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 GRADE_NAMES[grade], subj_label, content["title"], diff, questions
             )
         except Exception as e:
-            await q.edit_message_text(f"خطا در ساخت بازی HTML: {e}")
+            await q.edit_message_text(f"خطا در ساخت بازی: {e}")
             return
-        await q.edit_message_text("✅ بازی تعاملی HTML آماده شد.")
+        await q.edit_message_text("✅ بازی تعاملی آماده شد.")
         with open(html_out, "rb") as f:
             await update.effective_chat.send_document(
                 document=f,
@@ -1893,12 +1702,12 @@ async def on_qnum_final(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 caption=(
                     f"🎮 بازی تعاملی {subj_label} - {GRADE_NAMES[grade]}\n"
                     f"📖 {content['title']}\n"
-                    f"🎯 سطح: {DIFF_LABELS.get(diff, '')} | نوع: {QTYPE_LABELS.get(qt, qt)} | {to_fa_digits(len(questions))} سوال\n"
+                    f"نوع: {QTYPE_LABELS.get(qt, qt)} | {to_fa_digits(len(questions))} سوال\n"
                     "فایل را در مرورگر گوشی باز کنید و بازی کنید!"
                 )
             )
     else:
-        # mode == tg
+        # tg
         ctx.user_data["iq"] = {
             "qs": questions,
             "idx": 0,
@@ -1911,7 +1720,7 @@ async def on_qnum_final(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("✅ آماده شد! آزمون شروع می‌شود...")
         await send_iq_question(update, ctx)
 
-# ---------------- آزمون تعاملی در تلگرام ----------------
+# ---------------- آزمون تعاملی تلگرام ----------------
 
 def build_iq_question_kb(questions, q_idx):
     q = questions[q_idx]
@@ -1993,7 +1802,6 @@ async def on_iq_answer(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     else:
         chosen_txt = item["options"][opt]
         correct_txt = item["options"][correct]
-
     if opt == correct:
         sess["score"] += 1
         res = "✅ آفرین! درست بود."
@@ -2038,7 +1846,7 @@ async def on_iq_self(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if ok:
         sess["score"] += 1
     kb = [[InlineKeyboardButton("سوال بعدی ➡️", callback_data=f"iqnext:{q_idx+1}")]]
-    await q.edit_message_text("ثبت شد. ✅" if ok else "اشکالی ندارد، در مرور بعدی یاد می‌گیری. 💪", reply_markup=InlineKeyboardMarkup(kb))
+    await q.edit_message_text("ثبت شد. ✅" if ok else "اشکالی ندارد. 💪", reply_markup=InlineKeyboardMarkup(kb))
 
 async def on_iq_next(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query; await q.answer()
@@ -2051,7 +1859,7 @@ async def on_iq_next(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     sess["idx"] = next_idx
     await send_iq_question(update, ctx)
 
-# ---------------- خلاصه HTML ----------------
+# ---------------- خلاصه ----------------
 
 async def send_summary_by_ref(update: Update, ctx: ContextTypes.DEFAULT_TYPE, grade, subj_key, ref):
     try:
@@ -2059,9 +1867,8 @@ async def send_summary_by_ref(update: Update, ctx: ContextTypes.DEFAULT_TYPE, gr
     except Exception as e:
         await update.effective_chat.send_message(f"خطا: {str(e)[:120]}")
         return
-    title = content["title"]
-    text = content["text"]
-    await update.effective_chat.send_message("در حال آماده‌سازی خلاصه و ساخت فایل HTML تعاملی... ⏳")
+    title = content["title"]; text = content["text"]
+    await update.effective_chat.send_message("در حال آماده‌سازی خلاصه... ⏳")
     try:
         data = await asyncio.to_thread(generate_summary_data, grade, SUBJECTS[subj_key]["label"], title, text)
     except Exception as e:
@@ -2073,22 +1880,15 @@ async def send_summary_by_ref(update: Update, ctx: ContextTypes.DEFAULT_TYPE, gr
     safe_name = re.sub(r"[^\w\u0600-\u06FF]+", "_", title)[:40]
     html_out = f"cache/summary_{update.effective_chat.id}_{safe_name}.html"
     try:
-        await asyncio.to_thread(
-            create_summary_html, html_out,
-            GRADE_NAMES[grade], SUBJECTS[subj_key]["label"], title, data,
-        )
+        await asyncio.to_thread(create_summary_html, html_out, GRADE_NAMES[grade], SUBJECTS[subj_key]["label"], title, data)
     except Exception as e:
-        await update.effective_chat.send_message(f"خطا در ساخت HTML: {str(e)[:120]}")
+        await update.effective_chat.send_message(f"خطا در ساخت خلاصه: {str(e)[:120]}")
         return
     with open(html_out, "rb") as f:
         await update.effective_chat.send_document(
             document=f,
             filename=f"خلاصه_{SUBJECTS[subj_key]['label']}_{title[:25]}.html",
-            caption=(
-                f"📘 {SUBJECTS[subj_key]['label']} - {GRADE_NAMES[grade]}\n"
-                f"📖 {title}\n"
-                "فایل HTML تعاملی است؛ در مرورگر گوشی باز کنید و روی هر سوال بزنید."
-            )
+            caption=f"📘 {SUBJECTS[subj_key]['label']} - {GRADE_NAMES[grade]}\n📖 {title}\nفایل را در مرورگر گوشی باز کنید."
         )
 
 # ---------------- صفحه خاص ----------------
@@ -2102,20 +1902,14 @@ async def on_pgstart(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("علوم", callback_data=f"pgsubj:science:{grade}")],
         [InlineKeyboardButton("تعلیمات اجتماعی", callback_data=f"pgsubj:social:{grade}")],
     ]
-    await q.edit_message_text(
-        f"{GRADE_NAMES[grade]} انتخاب شد.\nدرس کتاب را انتخاب کنید:",
-        reply_markup=InlineKeyboardMarkup(kb)
-    )
+    await q.edit_message_text(f"{GRADE_NAMES[grade]} انتخاب شد.\nدرس کتاب را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb))
 
 async def on_pgsubj(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query; await q.answer()
     _, subj_key, grade_str = q.data.split(":")
     grade = int(grade_str)
     ctx.user_data["awaiting_page"] = {"subj_key": subj_key, "grade": grade}
-    await q.edit_message_text(
-        "🔢 شماره صفحه فایل PDF را بفرستید (مثلاً 25).\n"
-        "برای لغو، از منوی پایین «🏠 منوی اصلی» را بزنید."
-    )
+    await q.edit_message_text("🔢 شماره صفحه فایل PDF را بفرستید (مثلاً 25).\nبرای لغو از منوی پایین «🏠 منوی اصلی» را بزنید.")
 
 def normalize_digits(s):
     return to_ascii_digits(s)
@@ -2146,10 +1940,15 @@ async def on_page_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("این صفحه متن کافی ندارد. صفحه دیگری امتحان کنید.")
         return
     ref = f"p{page_num}"
-    kb = build_mode_keyboard(subj_key, grade, ref)
+    rows = [
+        [InlineKeyboardButton("🎮 بازی تعاملی", callback_data=f"mode:game:{subj_key}:{grade}:{ref}")],
+        [InlineKeyboardButton("📝 آزمون تعاملی در تلگرام", callback_data=f"mode:tg:{subj_key}:{grade}:{ref}")],
+        [InlineKeyboardButton("📄 نمونه سوال", callback_data=f"mode:pdf:{subj_key}:{grade}:{ref}")],
+        [InlineKeyboardButton("📘 خلاصه", callback_data=f"mode:sum:{subj_key}:{grade}:{ref}")],
+    ]
     await update.message.reply_text(
         f"صفحه {to_fa_digits(page_num)} انتخاب شد. چه محتوایی بسازیم؟",
-        reply_markup=kb
+        reply_markup=InlineKeyboardMarkup(rows)
     )
 
 # ---------------- ادمین ----------------
@@ -2163,10 +1962,7 @@ async def admin_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("🏫 تغییر نام آموزشگاه", callback_data="admin_school")],
         [InlineKeyboardButton("🔄 به‌روزرسانی کش", callback_data="admin_cache")],
     ]
-    await update.message.reply_text(
-        f"🛠 پنل مدیریت\nنام آموزشگاه: {RUNTIME_SETTINGS['school_name']}",
-        reply_markup=InlineKeyboardMarkup(kb)
-    )
+    await update.message.reply_text(f"🛠 پنل مدیریت\nنام آموزشگاه: {RUNTIME_SETTINGS['school_name']}", reply_markup=InlineKeyboardMarkup(kb))
 
 async def admin_panel_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query; await q.answer()
@@ -2216,7 +2012,6 @@ def trigger_github_cache_workflow():
 
 async def on_text_general(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     text = (update.message.text or "").strip()
-
     if "منوی اصلی" in text:
         ctx.user_data.pop("awaiting_tg_answer", None)
         await menu_home(update, ctx); return
@@ -2234,7 +2029,6 @@ async def on_text_general(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if ctx.user_data.get("awaiting_page"):
         await on_page_text(update, ctx); return
 
-    # پاسخ متنی برای آزمون تلگرامی (جای خالی یا پاسخ کوتاه)
     if ctx.user_data.get("awaiting_tg_answer") and ctx.user_data.get("iq"):
         sess = ctx.user_data["iq"]
         info = ctx.user_data["awaiting_tg_answer"]
@@ -2297,6 +2091,7 @@ def main():
     app.add_handler(CallbackQueryHandler(on_grade, pattern=r"^grade:"))
     app.add_handler(CallbackQueryHandler(on_subject, pattern=r"^subj:"))
     app.add_handler(CallbackQueryHandler(on_chapter, pattern=r"^ch:"))
+    app.add_handler(CallbackQueryHandler(show_mode_keyboard_again, pattern=r"^mback:"))
     app.add_handler(CallbackQueryHandler(on_mode_choice, pattern=r"^mode:"))
     app.add_handler(CallbackQueryHandler(on_difficulty_choice, pattern=r"^diff:"))
     app.add_handler(CallbackQueryHandler(on_qtype_choice, pattern=r"^qt:"))

@@ -22,21 +22,28 @@ os.makedirs("cache", exist_ok=True)
 GRADES = [4, 5, 6]
 
 GRADE_KEYWORDS = {
-    4: ["چهارم", "(چهارم)", "پایه چهارم"],
-    5: ["پنجم", "(پنجم)", "پایه پنجم"],
-    6: ["ششم", "(ششم)", "پایه ششم"],
+    4: ["چهارم", "(چهارم)", "پایه چهارم", "4"],
+    5: ["پنجم", "(پنجم)", "پایه پنجم", "5"],
+    6: ["ششم", "(ششم)", "پایه ششم", "6"],
 }
 
 SUBJECTS = {
     "math": {"label": "ریاضی", "keywords": ["ریاضی"]},
     "farsi": {"label": "فارسی", "keywords": ["فارسی"]},
-    "science": {"label": "علوم", "keywords": ["علوم"]},
-    "social": {"label": "تعلیمات اجتماعی", "keywords": ["مطالعات اجتماعی", "تعلیمات اجتماعی", "اجتماعی"]},
+    "science": {"label": "علوم", "keywords": ["علوم", "علوم تجربی"]},
+    "social": {"label": "تعلیمات اجتماعی", "keywords": ["مطالعات اجتماعی", "تعلیمات اجتماعی", "اجتماعی", "مدنی"]},
 }
 
 BAD_WORDS = ["راهنمای معلم", "کتاب کار", "کار و تمرین", "پاسخ", "تمرین", "آزمون", "نگارش"]
 
 FA_NUM_MAP = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+
+ORDINAL_MAP = {
+    "اول": "1", "یک": "1", "دوم": "2", "دو": "2", "سوم": "3", "سه": "3",
+    "چهارم": "4", "چهار": "4", "پنجم": "5", "پنج": "5", "ششم": "6", "شش": "6",
+    "هفتم": "7", "هفت": "7", "هشتم": "8", "هشت": "8", "نهم": "9", "نه": "9",
+    "دهم": "10", "ده": "10", "یازدهم": "11", "یازده": "11", "دوازدهم": "12", "دوازده": "12",
+}
 
 def norm_fa(s: str) -> str:
     if not s:
@@ -60,7 +67,7 @@ def fetch(url):
 def scrape_catalog():
     books = []
     seen = set()
-    for page in range(0, 4):
+    for page in range(0, 10):
         url = PRIMARY_URL if page == 0 else f"{PRIMARY_URL}?page={page}"
         try:
             r = fetch(url)
@@ -93,30 +100,39 @@ def pick_book(books, grade, subject_key):
     grade_kws = [norm_fa(x) for x in GRADE_KEYWORDS.get(grade, [])]
     subj_kws = [norm_fa(x) for x in SUBJECTS[subject_key]["keywords"]]
 
-    candidates = []
-    for b in books:
-        full = norm_fa(b["title"] + " " + b["text"])
-        if not any(gk in full for gk in grade_kws):
-            continue
-        if not any(sk in full for sk in subj_kws):
-            continue
-        if subject_key == "farsi" and "نگارش" in full:
-            continue
-        if "کتاب کار" in full or "راهنمای معلم" in full or "کار و تمرین" in full:
-            continue
-        candidates.append(b)
+    def base_filter(strict_bad=True):
+        res = []
+        for b in books:
+            full = norm_fa(b["title"] + " " + b["text"])
+            if not any(gk in full for gk in grade_kws):
+                continue
+            if not any(sk in full for sk in subj_kws):
+                continue
+            if subject_key == "farsi" and "نگارش" in full:
+                continue
+            if strict_bad and ("کتاب کار" in full or "راهنمای معلم" in full or "کار و تمرین" in full):
+                continue
+            res.append(b)
+        return res
 
+    candidates = base_filter(True)
     if not candidates:
+        candidates = base_filter(False)
+    if not candidates:
+        print("   ⚠️ برای", grade, subject_key, "کتاب پیدا نشد. نمونه‌های هم‌پایه:")
+        for b in books:
+            full = norm_fa(b["title"] + " " + b["text"])
+            if any(gk in full for gk in grade_kws):
+                print("      -", b["title"])
         return None
 
     def score(b):
         full = norm_fa(b["title"] + " " + b["text"])
-        s = 0
+        s = len(b["title"])
         if "کتاب دانش" in full or "دانش‌آموز" in full:
             s -= 100
         if any(bad in full for bad in BAD_WORDS):
             s += 50
-        s += len(b["title"])
         return s
 
     candidates.sort(key=score)
@@ -149,8 +165,6 @@ def download_pdf(book_id):
         f.write(r.content)
     return path
 
-# ---------------- کش عنوان‌ها از titles.json ----------------
-
 def load_titles_config():
     path = "data/titles.json"
     if os.path.exists(path):
@@ -161,66 +175,171 @@ def load_titles_config():
             print("خطا در خواندن titles.json:", e)
     return {}
 
-# ---------------- پیدا کردن صفحه شروع هر عنوان ----------------
+# ---------------- استخراج عنوان‌ها ----------------
 
-def find_page_for_title(page_texts_norm, item, min_page_idx=0):
-    """
-    item می‌تواند رشته یا دیکشنری {title, search, page} باشد.
-    صفحه (اندیس صفر-مبنا) را برمی‌گرداند یا None.
-    """
-    if isinstance(item, dict):
-        if isinstance(item.get("page"), int) and item["page"] > 0:
-            return item["page"] - 1
-        display_title = item.get("title", "")
-        search = item.get("search") or display_title
-    else:
-        display_title = str(item)
-        search = display_title
+def is_toc_page(ptxt: str) -> bool:
+    lines = [l.strip() for l in ptxt.splitlines() if l.strip()]
+    if len(lines) < 5:
+        return False
+    hits = sum(1 for l in lines[:25] if re.search(r"(?:فصل|درس|بخش|واحد)\s*[0-9۰-۹一二三...]", l))
+    return hits >= 3 and len(ptxt) < 1800
 
-    # حذف پیشوندهای فصل/درس برای جستجو
-    clean_search = re.sub(r"^(فصل|درس|بخش|واحد)\s*[0-9۰-۹一二三四五六七八九十اولدومسومچهارمپنجمششمعنوان]+\s*[:.\-]?\s*", "", search).strip()
-    candidates = []
-    for s in (search, clean_search):
-        if s and len(s) >= 3:
-            candidates.append(s)
-    # اگر چند کلمه است، عبارت کوتاه‌تر (۲ کلمه اول) هم اضافه کن
-    for s in list(candidates):
-        parts = s.split()
-        if len(parts) > 2:
-            candidates.append(" ".join(parts[:2]))
+def extract_chapter_number(title: str):
+    t = norm_fa(title)
+    m = re.search(r"(?:فصل|درس|بخش|واحد)\s*([0-9]+)", t)
+    if m:
+        return int(m.group(1))
+    m = re.search(r"(?:فصل|درس|بخش|واحد)\s*(\S+)", t)
+    if m:
+        w = m.group(1).strip(":.- ")
+        if w in ORDINAL_MAP:
+            return int(ORDINAL_MAP[w])
+    return None
 
-    compact_cands = [norm_compact(c) for c in candidates if len(norm_compact(c)) >= 3]
+def title_search_terms(title: str):
+    t = norm_fa(title)
+    clean = re.sub(r"^(?:فصل|درس|بخش|واحد)\s*[0-9一二三四五六七八九十اولدومسومچهارمپنجمششمعنوان]+\s*[:.\-]?\s*", "", t).strip()
+    terms = []
+    for s in (t, clean):
+        if s and len(s) >= 2:
+            terms.append(s)
+    if clean:
+        parts = clean.split()
+        if len(parts) >= 2:
+            terms.append(" ".join(parts[:2]))
+        if len(parts) >= 3:
+            terms.append(" ".join(parts[-2:]))
+    # حذف تکراری
+    out = []
+    seen = set()
+    for x in terms:
+        c = norm_compact(x)
+        if len(c) >= 3 and c not in seen:
+            seen.add(c)
+            out.append(c)
+    return out
 
-    for idx in range(min_page_idx, len(page_texts_norm)):
+def find_page_by_number(page_texts_norm, num, min_idx):
+    if num is None:
+        return None
+    num_str = str(num)
+    pats = [
+        re.compile(rf"(?:فصل|درس|بخش|واحد)\s*{num_str}\b"),
+    ]
+    for w, d in ORDINAL_MAP.items():
+        if d == num_str:
+            pats.append(re.compile(rf"(?:فصل|درس|بخش|واحد)\s*{re.escape(w)}\b"))
+    for idx in range(min_idx, len(page_texts_norm)):
         ptxt = page_texts_norm[idx]
-        # از صفحات فهرست رد شو
-        head_hits = 0
-        for ln in ptxt.splitlines()[:15]:
-            if re.search(r"(?:فصل|درس|بخش|واحد)\s*[0-9۰-۹]", ln):
-                head_hits += 1
-        if head_hits >= 3 and len(ptxt) < 1500:
+        if is_toc_page(ptxt):
             continue
-
-        head_area = norm_compact("\n".join(ptxt.splitlines()[:12]))
-        for cc in compact_cands:
-            if cc and cc in head_area:
+        head = "\n".join(ptxt.splitlines()[:25])
+        for p in pats:
+            if p.search(head):
                 return idx
     return None
 
+def find_page_for_title(page_texts_norm, item, min_page_idx=0):
+    if isinstance(item, dict):
+        if isinstance(item.get("page"), int) and item["page"] > 0:
+            return item["page"] - 1
+        title = item.get("title", "")
+        search = item.get("search") or title
+    else:
+        title = str(item)
+        search = title
+
+    terms = title_search_terms(search)
+
+    # ۱) جستجو در ۲۵ خط اول صفحه
+    for idx in range(min_page_idx, len(page_texts_norm)):
+        ptxt = page_texts_norm[idx]
+        if is_toc_page(ptxt):
+            continue
+        head_area = norm_compact("\n".join(ptxt.splitlines()[:25]))
+        if any(term in head_area for term in terms):
+            return idx
+
+    # ۲) جستجو در کل صفحه
+    for idx in range(min_page_idx, len(page_texts_norm)):
+        ptxt = page_texts_norm[idx]
+        if is_toc_page(ptxt):
+            continue
+        full_area = norm_compact(ptxt)
+        if any(term in full_area for term in terms):
+            return idx
+
+    # ۳) جستجو بر اساس شماره فصل/درس
+    num = extract_chapter_number(title)
+    pg = find_page_by_number(page_texts_norm, num, min_page_idx)
+    if pg is not None:
+        return pg
+
+    # ۴) اگر از min_page_idx به بعد پیدا نشد، کل کتاب از ابتدا (به جز فهرست)
+    for idx in range(0, len(page_texts_norm)):
+        ptxt = page_texts_norm[idx]
+        if is_toc_page(ptxt):
+            continue
+        head_area = norm_compact("\n".join(ptxt.splitlines()[:25]))
+        if any(term in head_area for term in terms):
+            return idx
+
+    return None
+
 def find_chapters_by_titles(page_texts_norm, titles_list):
+    """
+    ترتیب را دقیقاً حفظ می‌کند. اگر صفحه‌ای پیدا نشد، page=None می‌گذارد
+    تا بعداً بین دو فصل مجاور تخمین زده شود (نه اینکه حذف شود).
+    """
     results = []
     last_page = 0
     for item in titles_list:
         title = item.get("title") if isinstance(item, dict) else str(item)
-        pg = find_page_for_title(page_texts_norm, item, min_page_idx=max(0, last_page - 2))
+        pg = find_page_for_title(page_texts_norm, item, min_page_idx=max(0, last_page))
         if pg is None:
-            pg = find_page_for_title(page_texts_norm, item, min_page_idx=0)
-        if pg is not None:
-            results.append({"page": pg, "title": title})
+            # تلاش دوم: از ابتدا اما نه قبل از last_page - 5
+            pg = find_page_for_title(page_texts_norm, item, min_page_idx=max(0, last_page - 5))
+        if pg is not None and pg >= last_page:
+            results.append({"page": pg, "title": title, "found": True})
             last_page = pg
-    return results
+        else:
+            results.append({"page": None, "title": title, "found": False})
 
-# ---------------- استخراج خودکار پشتیبان ----------------
+    # تخمین صفحه برای موارد پیدا نشده
+    n = len(results)
+    for i, r in enumerate(results):
+        if r["found"]:
+            continue
+        prev_page = None
+        for j in range(i - 1, -1, -1):
+            if results[j]["found"]:
+                prev_page = results[j]["page"]
+                break
+        next_page = None
+        for j in range(i + 1, n):
+            if results[j]["found"]:
+                next_page = results[j]["page"]
+                break
+        if prev_page is not None and next_page is not None:
+            r["page"] = (prev_page + next_page) // 2
+        elif prev_page is not None:
+            r["page"] = prev_page + 1
+        elif next_page is not None:
+            r["page"] = max(0, next_page - 1)
+        else:
+            r["page"] = 0
+        r["found"] = True
+        print(f"   ⚠️ عنوان «{r['title']}» با جستجو پیدا نشد؛ صفحه تخمینی {r['page']+1}")
+
+    out = []
+    last = 0
+    for r in results:
+        pg = max(r["page"], last)
+        out.append({"page": pg, "title": r["title"]})
+        last = pg
+    return out
+
+# ---------------- پشتیبان‌ها ----------------
 
 HEAD_RE = re.compile(
     r"(?:فصل|درس|بخش|واحد)\s*[:.\-]?\s*"
@@ -246,7 +365,6 @@ def extract_chapters_from_outline(doc):
         if any(k in t for k in ("فهرست", "مقدمه", "پیشگفتار", "ضمیمه")):
             continue
         chapters.append({"page": max(0, page - 1), "title": t[:60]})
-    # حذف تکراری‌ها بر اساس صفحه
     seen = set()
     out = []
     for ch in chapters:
@@ -284,34 +402,39 @@ def extract_chapters_by_regex(page_texts_norm):
 
 def build_chapters_from_pages(pages_raw, chapters_meta):
     final_chapters = []
+    total = len(pages_raw)
     for idx, ch in enumerate(chapters_meta):
         start = ch["page"]
-        end = chapters_meta[idx + 1]["page"] if idx + 1 < len(chapters_meta) else len(pages_raw)
-        if end <= start:
-            end = min(start + 3, len(pages_raw))
+        next_start = chapters_meta[idx + 1]["page"] if idx + 1 < len(chapters_meta) else total
+        end = max(next_start, start + 1)
+        if end > total:
+            end = total
+        if start >= total:
+            continue
         txt = "\n".join(pages_raw[start:end]).strip()
-        if len(txt) > 150:
+        if len(txt) > 80:
             final_chapters.append({"title": ch["title"], "text": txt})
     return final_chapters
 
 def extract_book_data(pdf_path, titles_list=None):
     doc = fitz.open(pdf_path)
     raw_pages = [page.get_text("text") or "" for page in doc]
+    norm_pages = [norm_fa(p) for p in raw_pages]
 
     chapters_meta = []
-    if titles_list:
-        norm_pages = [norm_fa(p) for p in raw_pages]
-        chapters_meta = find_chapters_by_titles(norm_pages, titles_list)
-        print(f"   🔎 با titles.json: {len(chapters_meta)} از {len(titles_list)} عنوان پیدا شد")
 
-    if len(chapters_meta) < 2:
+    if titles_list:
+        chapters_meta = find_chapters_by_titles(norm_pages, titles_list)
+        found_count = sum(1 for c in chapters_meta)
+        print(f"   🔎 با titles.json: {len(chapters_meta)} عنوان پردازش شد")
+
+    if not chapters_meta or len(chapters_meta) < 2:
         outline_ch = extract_chapters_from_outline(doc)
         if len(outline_ch) >= 2:
             print(f"   📑 از بوک‌مارک PDF: {len(outline_ch)} بخش")
             chapters_meta = outline_ch
 
-    if len(chapters_meta) < 2:
-        norm_pages = [norm_fa(p) for p in raw_pages]
+    if not chapters_meta or len(chapters_meta) < 2:
         regex_ch = extract_chapters_by_regex(norm_pages)
         if len(regex_ch) >= 2:
             print(f"   🔠 از الگوی متن: {len(regex_ch)} بخش")
@@ -319,15 +442,12 @@ def extract_book_data(pdf_path, titles_list=None):
 
     doc.close()
 
-    if len(chapters_meta) < 2:
-        # تقسیم مساوی
+    if not chapters_meta or len(chapters_meta) < 2:
         total = len(raw_pages)
         step = max(total // 5, 1)
         chapters_meta = [{"page": i, "title": f"بخش {idx+1}"}
                          for idx, i in enumerate(range(0, total, step))][:5]
 
-    # مرتب‌سازی بر اساس صفحه
-    chapters_meta.sort(key=lambda x: x["page"])
     final_chapters = build_chapters_from_pages(raw_pages, chapters_meta)
     pages_clean = [clean_line(p) for p in raw_pages]
 
@@ -341,29 +461,45 @@ def main():
     books = scrape_catalog()
     titles_cfg = load_titles_config()
 
-    books_index = {}
-    chapters_data = {}
+    # حفظ کتاب‌های قبلی
+    old_books = {}
+    old_chapters = {}
+    if os.path.exists("data/books.json"):
+        try:
+            with open("data/books.json", "r", encoding="utf-8") as f:
+                old_books = json.load(f)
+        except Exception:
+            old_books = {}
+    if os.path.exists("data/chapters.json.gz"):
+        try:
+            with gzip.open("data/chapters.json.gz", "rt", encoding="utf-8") as f:
+                old_chapters = json.load(f)
+        except Exception:
+            old_chapters = {}
+
+    books_index = dict(old_books)
+    chapters_data = dict(old_chapters)
 
     for grade in GRADES:
         for subj_key in SUBJECTS.keys():
             key = f"{grade}:{subj_key}"
             chosen = pick_book(books, grade, subj_key)
             if not chosen:
-                print("❌ پیدا نشد:", key)
+                if key in books_index:
+                    print(f"⚠️ {key} در کاتالوگ پیدا نشد؛ نسخه قبلی حفظ شد: {books_index[key]}")
+                else:
+                    print(f"❌ {key} نه پیدا شد و نه قبلاً ذخیره شده بود.")
                 continue
             bid = chosen["id"]
             print(f"✅ {key} -> {chosen['title']} (id={bid})")
             books_index[key] = {"id": bid, "title": chosen["title"]}
-
-            if bid in chapters_data:
-                continue
 
             try:
                 pdf_path = download_pdf(bid)
                 titles_list = titles_cfg.get(key)
                 data = extract_book_data(pdf_path, titles_list=titles_list)
                 chapters_data[bid] = data
-                titles_str = ", ".join([c["title"][:25] for c in data["chapters"][:4]])
+                titles_str = " | ".join([c["title"][:22] for c in data["chapters"][:5]])
                 print(f"   📖 {len(data['chapters'])} فصل، {len(data['pages'])} صفحه | {titles_str}...")
             except Exception as e:
                 print(f"   ❌ خطا در {bid}: {e}")

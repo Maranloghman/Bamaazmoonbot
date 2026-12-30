@@ -12,6 +12,7 @@ from telegram.ext import ApplicationBuilder, CommandHandler, CallbackQueryHandle
 from game_engine import generate_game_package, create_game_html as create_adventure_game_html
 from teacher_tools import generate_teacher_material, create_teacher_material_html
 from assessment_tools import generate_descriptive_assessment, create_assessment_html
+from question_validation import is_supported_question_type
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
@@ -463,7 +464,7 @@ def call_ai(prompt, json_mode=False):
 def normalize_question_item(q):
     if not isinstance(q, dict): return None
     qtype = str(q.get("type", "mcq")).strip().lower()
-    if qtype not in ("mcq", "tf", "blank", "short"): qtype = "mcq"
+    if not is_supported_question_type(qtype): return None
     qtext = normalize_math_text(str(q.get("q", "")).strip())
     if not qtext: return None
     explain = normalize_math_text(str(q.get("explain", "")).strip())

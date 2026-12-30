@@ -13,7 +13,8 @@ from game_engine import generate_game_package, create_game_html as create_advent
 from teacher_tools import generate_teacher_material, create_teacher_material_html
 from assessment_tools import generate_descriptive_assessment, create_assessment_html
 from question_validation import (is_supported_question_type, has_distinct_options, is_answer_index, is_true_false_answer, question_type_quotas, remaining_question_type_quotas)
-from document_intake import extract_document_text, DocumentIntakeError
+from document_intake import (extract_document_text, DocumentIntakeError,
+                              is_upload_session_expired, validate_upload_size)
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
@@ -1650,14 +1651,17 @@ async def process_teacher_upload(message, ctx, file_id, filename, file_size=None
     if suffix not in supported:
         await message.reply_text("فرمت پشتیبانی نمی‌شود؛ PDF، DOCX، PNG، JPG یا WEBP ارسال کنید.")
         return
-    if file_size and file_size > 10 * 1024 * 1024:
-        await message.reply_text("حجم فایل نباید بیشتر از ۱۰ مگابایت باشد.")
+    try:
+        validate_upload_size(0, file_size)
+    except DocumentIntakeError as exc:
+        await message.reply_text(str(exc))
         return
 
     await message.reply_text("فایل دریافت شد؛ در حال استخراج متن... ⏳")
     try:
         telegram_file = await ctx.bot.get_file(file_id)
         payload = bytes(await telegram_file.download_as_bytearray())
+        validate_upload_size(len(payload), file_size)
         extracted = await asyncio.to_thread(extract_document_text, filename, payload)
     except DocumentIntakeError as exc:
         await message.reply_text(str(exc))
@@ -1667,19 +1671,24 @@ async def process_teacher_upload(message, ctx, file_id, filename, file_size=None
         await message.reply_text("دریافت یا خواندن فایل با مشکل روبه‌رو شد. لطفاً دوباره تلاش کنید.")
         return
 
+    upload_id = str(time.time_ns())
     ctx.user_data["document_source"] = {
+        "upload_id": upload_id,
+        "uploaded_at": time.time(),
         "filename": filename[:120],
         "text": extracted["text"],
         "format": extracted["format"],
         "pages": extracted["pages"],
         "ocr_pages": extracted.get("ocr_pages", 0),
     }
+    ctx.user_data.pop("awaiting_doc_details", None)
+    ctx.user_data.pop("awaiting_doc_upload_id", None)
     kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("📚 طرح درس", callback_data="docact:lesson"),
-         InlineKeyboardButton("💡 محتوای آموزشی", callback_data="docact:content")],
-        [InlineKeyboardButton("📝 طراحی نمونه سؤال", callback_data="docact:quiz"),
-         InlineKeyboardButton("🧩 طراحی کاربرگ", callback_data="docact:worksheet")],
-        [InlineKeyboardButton("لغو", callback_data="docact:cancel")],
+        [InlineKeyboardButton("📚 طرح درس", callback_data=f"docact:lesson:{upload_id}"),
+         InlineKeyboardButton("💡 محتوای آموزشی", callback_data=f"docact:content:{upload_id}")],
+        [InlineKeyboardButton("📝 طراحی نمونه سؤال", callback_data=f"docact:quiz:{upload_id}"),
+         InlineKeyboardButton("🧩 طراحی کاربرگ", callback_data=f"docact:worksheet:{upload_id}")],
+        [InlineKeyboardButton("لغو", callback_data=f"docact:cancel:{upload_id}")],
     ])
     ocr_pages = extracted.get("ocr_pages", 0)
     ocr_note = (

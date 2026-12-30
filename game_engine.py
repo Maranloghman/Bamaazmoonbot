@@ -30,6 +30,7 @@ def generate_game_package(grade, subject, chapter, source_text, call_ai, parse_j
     prompt = f"""تو طراح بازی آموزشی حرفه‌ای برای دانش‌آموزان {grade} هستی.
 درس: {subject}
 مبحث: {chapter}
+راهنمای تناسب پایه: {_grade_guidance(grade)}
 
 یک بازی ماجراجویی آموزشی واقعی بساز، نه آزمون و نه مجموعه سؤال.
 بازی باید ۵ مرحله مستقل و پیوسته داشته باشد. هر مرحله یک مأموریت عملی و تعاملی است.

@@ -10,6 +10,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton
 from telegram.ext import ApplicationBuilder, CommandHandler, CallbackQueryHandler, MessageHandler, filters, ContextTypes
 from game_engine import generate_game_package, create_game_html as create_adventure_game_html
+from teacher_tools import generate_teacher_material, create_teacher_material_html
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
@@ -57,6 +58,7 @@ QTYPE_LABELS = {
 MODE_LABELS = {
     "game": "بازی تعاملی", "tg": "آزمون تعاملی در تلگرام",
     "pdf": "نمونه سوال", "sum": "خلاصه", "worksheet": "طراحی کاربرگ",
+    "lesson": "طرح درس", "content": "محتوای آموزشی",
 }
 
 BOOKS_INDEX = None
@@ -1083,6 +1085,8 @@ def build_mode_keyboard(subj_key, grade, ref, back_cb=None):
         [InlineKeyboardButton("📝 آزمون تعاملی در تلگرام", callback_data=f"mode:tg:{subj_key}:{grade}:{ref}")],
         [InlineKeyboardButton("📄 نمونه سوال", callback_data=f"mode:pdf:{subj_key}:{grade}:{ref}")],
         [InlineKeyboardButton("📘 خلاصه", callback_data=f"mode:sum:{subj_key}:{grade}:{ref}")],
+        [InlineKeyboardButton("📚 طرح درس", callback_data=f"mode:lesson:{subj_key}:{grade}:{ref}")],
+        [InlineKeyboardButton("💡 محتوای آموزشی", callback_data=f"mode:content:{subj_key}:{grade}:{ref}")],
         [InlineKeyboardButton("📝 طراحی کاربرگ", callback_data=f"mode:worksheet:{subj_key}:{grade}:{ref}")],
     ]
     if back_cb:
@@ -1175,11 +1179,37 @@ async def on_mode_choice(update, ctx):
     if mode == "sum":
         await q.edit_message_text("در حال آماده‌سازی خلاصه... ⏳")
         await send_summary_by_ref(update, ctx, grade, subj_key, ref); return
+    if mode in ("lesson", "content"):
+        label = "طرح درس" if mode == "lesson" else "محتوای آموزشی"
+        await q.edit_message_text(f"در حال طراحی {label} متناسب با پایه و مبحث... ⏳")
+        try:
+            source = await asyncio.to_thread(get_ref_content, subj_key, grade, ref)
+            data = await asyncio.to_thread(
+                generate_teacher_material, mode, GRADE_NAMES[grade], SUBJECTS[subj_key]["label"],
+                source["title"], source["text"], call_ai, parse_json_safe
+            )
+            safe_name = re.sub(r"[^\w\u0600-\u06FF]+", "_", source["title"])[:35]
+            html_out = f"cache/{mode}_{update.effective_chat.id}_{safe_name}.html"
+            await asyncio.to_thread(
+                create_teacher_material_html, html_out, mode, GRADE_NAMES[grade],
+                SUBJECTS[subj_key]["label"], source["title"], data
+            )
+        except Exception as exc:
+            print("Teacher material generation failed:", repr(exc)[:500])
+            await q.edit_message_text(f"ساخت {label} کامل نشد: {str(exc)[:150]}\nلطفاً دوباره تلاش کنید.")
+            return
+        await q.edit_message_text(f"✅ {label} آماده شد.")
+        with open(html_out, "rb") as file:
+            await update.effective_chat.send_document(
+                document=file, filename=f"{label}_{SUBJECTS[subj_key]['label']}.html",
+                caption=f"📚 {label}\n{SUBJECTS[subj_key]['label']} | {GRADE_NAMES[grade]}\n📖 {source['title']}"
+            )
+        return
     if mode == "game":
         counts = [5]
         row = [InlineKeyboardButton("۵ مرحله ماجراجویی", callback_data=f"qn:{n}:mix:m:game:{subj_key}:{grade}:{ref}") for n in counts]
         kb = [row, [InlineKeyboardButton("🔙 بازگشت", callback_data=f"mback:{subj_key}:{grade}:{ref}")]]
-        await q.edit_message_text("🎮 بازی تعاملی\nتعداد سوال را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb)); return
+        await q.edit_message_text("🎮 بازی تعاملی\nتعداد مراحل بازی را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb)); return
     if mode == "worksheet":
         kb = [[InlineKeyboardButton("🟢 آسان", callback_data=f"diff:e:worksheet:{subj_key}:{grade}:{ref}"), InlineKeyboardButton("🟡 متوسط", callback_data=f"diff:m:worksheet:{subj_key}:{grade}:{ref}"), InlineKeyboardButton("🔴 دشوار", callback_data=f"diff:h:worksheet:{subj_key}:{grade}:{ref}")], [InlineKeyboardButton("🔙 بازگشت", callback_data=f"mback:{subj_key}:{grade}:{ref}")]]
         await q.edit_message_text("📝 طراحی کاربرگ\nسطح را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb)); return

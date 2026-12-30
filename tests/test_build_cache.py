@@ -35,6 +35,17 @@ class BuildCacheTests(unittest.TestCase):
         item = {"title": "درس ۹: بوی نرگس", "search": "درس ۹"}
         self.assertEqual(build_cache.find_page_for_title(pages, item), 1)
 
+    def test_shared_empty_title_page_uses_later_lesson_body_page(self):
+        pages = [
+            "متن پایان درس هشتم و تمرین‌ها.",
+            "درس نهم: بوی نرگس\\nدرس هشتم: پیراهن بهشتی",
+            "متن درس هشتم که در صفحه بعد از صفحه عنوان ادامه دارد.",
+            "تمرین‌های پایانی درس هشتم.",
+            "درس نهم\\nمتن اصلی درس نهم درباره بوی گل نرگس و شعر آن.",
+        ]
+        item = {"title": "درس ۹: بوی نرگس", "search": "درس ۹"}
+        self.assertEqual(build_cache.find_page_for_title(pages, item), 4)
+
     def test_missing_titles_are_not_assigned_guessed_page_numbers(self):
         pages = [
             "درس اول: آب\nمتن واقعی درس اول درباره آب است.",

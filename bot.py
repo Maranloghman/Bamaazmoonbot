@@ -1806,7 +1806,7 @@ async def process_document_request(update, ctx, details_text):
                 generate_teacher_material, action, GRADE_NAMES[grade], subject,
                 topic, source["text"], call_ai, parse_json_safe
             )
-            output = f"cache/document_{action}_{update.effective_chat.id}_{safe_topic}.html"
+            output = f"cache/document_{action}_{update.effective_chat.id}_{source.get('upload_id')}_{safe_topic}.html"
             await asyncio.to_thread(
                 create_teacher_material_html, output, action, GRADE_NAMES[grade],
                 subject, topic, data
@@ -1819,7 +1819,7 @@ async def process_document_request(update, ctx, details_text):
             )
             if not questions:
                 raise ValueError("از متن فایل سؤال معتبری تولید نشد.")
-            output = f"cache/document_quiz_{update.effective_chat.id}_{safe_topic}.pdf"
+            output = f"cache/document_quiz_{update.effective_chat.id}_{source.get('upload_id')}_{safe_topic}.pdf"
             await asyncio.to_thread(
                 create_quiz_pdf, output, GRADE_NAMES[grade], subject, topic, questions,
                 RUNTIME_SETTINGS["school_name"], DIFF_LABELS["m"]
@@ -1830,7 +1830,7 @@ async def process_document_request(update, ctx, details_text):
             data = await asyncio.to_thread(
                 generate_worksheet_data, grade, subject, topic, source["text"], 5, "m"
             )
-            output = f"cache/document_worksheet_{update.effective_chat.id}_{safe_topic}.pdf"
+            output = f"cache/document_worksheet_{update.effective_chat.id}_{source.get('upload_id')}_{safe_topic}.pdf"
             await asyncio.to_thread(
                 create_worksheet_pdf, output, GRADE_NAMES[grade], subject, topic, data,
                 RUNTIME_SETTINGS["school_name"], DIFF_LABELS["m"]
@@ -1841,13 +1841,19 @@ async def process_document_request(update, ctx, details_text):
         print("Document-based material generation failed:", repr(exc)[:500])
         await update.message.reply_text(f"ساخت خروجی کامل نشد: {str(exc)[:180]}")
         return
+    try:
+        with open(output, "rb") as file:
+            await update.effective_chat.send_document(
+                document=file, filename=filename,
+                caption=f"{label} | {GRADE_NAMES[grade]} | {subject}\nمبحث: {topic}\nمنبع: فایل ارسالی معلم"
+            )
+    except Exception as exc:
+        print("Document output delivery failed:", repr(exc)[:400])
+        await update.message.reply_text("فایل آماده شد اما ارسال آن ناموفق بود. لطفاً دوباره تلاش کنید؛ متن منبع هنوز در نشست شما موجود است.")
+        return
     ctx.user_data.pop("document_source", None)
+    ctx.user_data.pop("awaiting_doc_upload_id", None)
     await update.message.reply_text(f"✅ {label} بر اساس متن فایل آماده شد.")
-    with open(output, "rb") as file:
-        await update.effective_chat.send_document(
-            document=file, filename=filename,
-            caption=f"{label} | {GRADE_NAMES[grade]} | {subject}\nمبحث: {topic}\nمنبع: فایل ارسالی معلم"
-        )
 
 async def on_text_general(update, ctx):
     text = (update.message.text or "").strip()

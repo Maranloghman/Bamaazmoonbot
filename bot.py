@@ -1627,37 +1627,36 @@ def trigger_github_cache_workflow():
     except Exception as e: return False, f"خطا: {e}"
 
 
-# Teacher document intake (PDF/DOCX)
-async def on_document_upload(update, ctx):
-    message = update.message
-    doc = message.document if message else None
-    if not doc:
-        return
-    filename = (doc.file_name or "").strip()
+# Teacher document intake (PDF/DOCX/images)
+async def process_teacher_upload(message, ctx, file_id, filename, file_size=None):
     suffix = os.path.splitext(filename.lower())[1]
-    if suffix not in (".pdf", ".docx"):
-        await message.reply_text("فعلاً فقط فایل PDF و Word با پسوند DOCX پذیرفته می‌شود.")
+    supported = (".pdf", ".docx", ".png", ".jpg", ".jpeg", ".webp")
+    if suffix not in supported:
+        await message.reply_text("فرمت پشتیبانی نمی‌شود؛ PDF، DOCX، PNG، JPG یا WEBP ارسال کنید.")
         return
-    if doc.file_size and doc.file_size > 10 * 1024 * 1024:
+    if file_size and file_size > 10 * 1024 * 1024:
         await message.reply_text("حجم فایل نباید بیشتر از ۱۰ مگابایت باشد.")
         return
+
     await message.reply_text("فایل دریافت شد؛ در حال استخراج متن... ⏳")
     try:
-        telegram_file = await ctx.bot.get_file(doc.file_id)
+        telegram_file = await ctx.bot.get_file(file_id)
         payload = bytes(await telegram_file.download_as_bytearray())
         extracted = await asyncio.to_thread(extract_document_text, filename, payload)
     except DocumentIntakeError as exc:
         await message.reply_text(str(exc))
         return
     except Exception as exc:
-        print("Document upload failed:", repr(exc)[:400])
+        print("Teacher upload failed:", repr(exc)[:400])
         await message.reply_text("دریافت یا خواندن فایل با مشکل روبه‌رو شد. لطفاً دوباره تلاش کنید.")
         return
+
     ctx.user_data["document_source"] = {
         "filename": filename[:120],
         "text": extracted["text"],
         "format": extracted["format"],
         "pages": extracted["pages"],
+        "ocr_pages": extracted.get("ocr_pages", 0),
     }
     kb = InlineKeyboardMarkup([
         [InlineKeyboardButton("📚 طرح درس", callback_data="docact:lesson"),
@@ -1668,16 +1667,36 @@ async def on_document_upload(update, ctx):
     ])
     ocr_pages = extracted.get("ocr_pages", 0)
     ocr_note = (
-        f"\nصفحات تصویری خوانده‌شده با OCR فارسی: {to_fa_digits(ocr_pages)}"
+        f"\\nصفحات/تصاویر خوانده‌شده با OCR فارسی: {to_fa_digits(ocr_pages)}"
         if ocr_pages else ""
     )
     await message.reply_text(
-        f"متن فایل با موفقیت استخراج شد.\n"
+        f"متن فایل با موفقیت استخراج شد.\\n"
         f"صفحات: {to_fa_digits(extracted['pages'])} | حجم متن: {to_fa_digits(len(extracted['text']))} نویسه"
-        f"{ocr_note}\n\n"
+        f"{ocr_note}\\n\\n"
         "از این متن برای چه کاری استفاده کنیم؟",
         reply_markup=kb
     )
+
+
+async def on_document_upload(update, ctx):
+    message = update.message
+    doc = message.document if message else None
+    if not doc:
+        return
+    filename = (doc.file_name or "upload").strip()
+    await process_teacher_upload(message, ctx, doc.file_id, filename, doc.file_size)
+
+
+async def on_photo_upload(update, ctx):
+    message = update.message
+    photos = message.photo if message else None
+    if not photos:
+        return
+    photo = photos[-1]
+    filename = f"telegram_photo_{message.message_id}.jpg"
+    await process_teacher_upload(message, ctx, photo.file_id, filename, photo.file_size)
+
 
 async def on_document_action(update, ctx):
     q = update.callback_query
@@ -1906,6 +1925,7 @@ def main():
     app.add_handler(CallbackQueryHandler(on_mc_done, pattern=r"^mcdone$"))
     app.add_handler(CallbackQueryHandler(on_document_action, pattern=r"^docact:"))
     app.add_handler(CallbackQueryHandler(admin_panel_cb, pattern=r"^admin_"))
+    app.add_handler(MessageHandler(filters.PHOTO, on_photo_upload))
     app.add_handler(MessageHandler(filters.Document.ALL, on_document_upload))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text_general))
     app.run_polling()

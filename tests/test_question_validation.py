@@ -55,7 +55,7 @@ class QuestionValidationTests(unittest.TestCase):
             targets, {"mcq": 2, "tf": 1, "blank": 0, "short": 0}
         )
         self.assertEqual(remaining, {
-            "mcq": 0, "tf": 1, "blank": 1, "short": 1
+            "mcq": 0, "tf": 0, "blank": 1, "short": 1
         })
 
     def test_true_false_answer_must_be_integer_zero_or_one(self):

@@ -103,6 +103,50 @@ class TeacherToolsTests(unittest.TestCase):
         self.assertIn("فقط همین بخش را اکنون تولید کن", calls[1])
         self.assertEqual(len(data["source_alignment"]["concepts"]), 4)
 
+    def test_rejects_invalid_source_alignment_from_repair_response(self):
+        payload = self.lesson_payload()
+        invalid_alignment = {
+            "source_alignment": {
+                "core_message": "این پیام درباره موضوعی خارج از متن است و شاهد معتبر ندارد.",
+                "core_evidence": "این جمله در متن منبع وجود ندارد.",
+                "concepts": [
+                    {"label": "مفهوم اول", "evidence": "این جمله در متن منبع وجود ندارد."},
+                    {"label": "مفهوم دوم", "evidence": "این جمله در متن منبع وجود ندارد."},
+                    {"label": "مفهوم سوم", "evidence": "این جمله در متن منبع وجود ندارد."},
+                ],
+            }
+        }
+        responses = [
+            {key: value for key, value in payload.items() if key != "source_alignment"},
+            invalid_alignment,
+        ]
+
+        def fake_ai(prompt, json_mode=False):
+            self.assertTrue(json_mode)
+            return json.dumps(responses.pop(0), ensure_ascii=False)
+
+        with self.assertRaisesRegex(ValueError, "عیناً در متن منبع پیدا نشد"):
+            generate_teacher_material(
+                "lesson", "پایه سوم دبستان", "فارسی", "بوی نرگس",
+                self.source_text(), fake_ai, json.loads
+            )
+
+    def test_does_not_retry_when_source_alignment_is_present_but_invalid(self):
+        payload = self.lesson_payload()
+        payload["source_alignment"]["core_evidence"] = "این عبارت در متن وجود ندارد."
+        calls = []
+
+        def fake_ai(prompt, json_mode=False):
+            calls.append(prompt)
+            return json.dumps(payload, ensure_ascii=False)
+
+        with self.assertRaisesRegex(ValueError, "عیناً در متن منبع پیدا نشد"):
+            generate_teacher_material(
+                "lesson", "پایه سوم دبستان", "فارسی", "بوی نرگس",
+                self.source_text(), fake_ai, json.loads
+            )
+        self.assertEqual(len(calls), 1)
+
     def test_generates_complete_grade_appropriate_lesson_plan(self):
         data, prompt = self.generate("lesson", self.lesson_payload(), "پایه دوم دبستان")
         self.assertEqual(len(data["objectives"]), 3)

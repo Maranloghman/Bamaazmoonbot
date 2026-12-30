@@ -14,15 +14,28 @@ def is_answer_index(value, option_count):
     return type(value) is int and 0 <= value < option_count
 
 
+def is_clear_question_text(value, minimum=5, maximum=1000):
+    """Reject empty, punctuation-only, or implausibly long generated question text."""
+    if not isinstance(value, str):
+        return False
+    normalized = re.sub(r"\s+", "", value)
+    if not minimum <= len(normalized) <= maximum:
+        return False
+    return any(character.isalnum() or "\u0600" <= character <= "\u06ff"
+               for character in normalized)
+
+
 def has_distinct_options(options, expected_count=4):
     """Require the expected number of non-empty, textually distinct options."""
     if not isinstance(options, list) or len(options) != expected_count:
         return False
     normalized = []
     for option in options:
-        if not isinstance(option, str):
-            option = str(option)
-        key = re.sub(r"\s+", "", option).casefold()
+        if isinstance(option, bool) or option is None or isinstance(option, (list, dict)):
+            return False
+        if not isinstance(option, (str, int, float)):
+            return False
+        key = re.sub(r"\s+", "", str(option)).casefold()
         if not key:
             return False
         normalized.append(key)

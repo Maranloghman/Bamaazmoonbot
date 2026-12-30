@@ -11,6 +11,7 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKe
 from telegram.ext import ApplicationBuilder, CommandHandler, CallbackQueryHandler, MessageHandler, filters, ContextTypes
 from game_engine import generate_game_package, create_game_html as create_adventure_game_html
 from teacher_tools import generate_teacher_material, create_teacher_material_html
+from assessment_tools import generate_descriptive_assessment, create_assessment_html
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
@@ -1599,8 +1600,44 @@ async def on_text_general(update, ctx):
             await menu_books(update, ctx)
             ctx.user_data["section"] = section
             return
+    if ctx.user_data.get("awaiting_assessment"):
+        parts = [part.strip() for part in text.split("|", 3)]
+        if len(parts) != 4 or not all(parts):
+            await update.message.reply_text("لطفاً اطلاعات را با همین قالب بفرستید:\nپایه سوم | علوم | فصل آب | شرح شواهد یادگیری دانش‌آموز")
+            return
+        grade_label, subject_label, topic, evidence = parts
+        ctx.user_data.pop("awaiting_assessment", None)
+        await update.message.reply_text("در حال تحلیل شواهد و آماده‌سازی بازخورد توصیفی... ⏳")
+        try:
+            assessment = await asyncio.to_thread(
+                generate_descriptive_assessment, grade_label, subject_label, topic,
+                evidence, call_ai, parse_json_safe
+            )
+            safe_topic = re.sub(r"[^\\w\\u0600-\\u06FF]+", "_", topic)[:35]
+            output = f"cache/assessment_{update.effective_chat.id}_{safe_topic}.html"
+            await asyncio.to_thread(create_assessment_html, output, grade_label, subject_label, topic, assessment)
+        except Exception as exc:
+            print("Descriptive assessment failed:", repr(exc)[:500])
+            await update.message.reply_text(f"ارزشیابی آماده نشد: {str(exc)[:160]}\nلطفاً شواهد را دقیق‌تر بنویسید.")
+            return
+        await update.message.reply_text(
+            f"سطح پیشنهادی: {assessment['level']}\nتوجه: ثبت نهایی فقط با تأیید معلم انجام می‌شود."
+        )
+        with open(output, "rb") as file:
+            await update.effective_chat.send_document(
+                document=file, filename=f"ارزشیابی_توصیفی_{subject_label}.html",
+                caption=f"📊 ارزشیابی توصیفی | {grade_label} | {subject_label}\n📖 {topic}"
+            )
+        return
     if "ارزشیابی توصیفی" in text:
-        await update.message.reply_text("📊 بخش ارزشیابی توصیفی در مرحله بعدی توسعه فعال می‌شود.", reply_markup=main_menu_keyboard(update.effective_user.id)); return
+        ctx.user_data.clear()
+        ctx.user_data["awaiting_assessment"] = True
+        await update.message.reply_text(
+            "📊 برای تهیه بازخورد توصیفی، پایه، درس، مبحث و شواهد یادگیری را در یک پیام بنویسید.\n"
+            "قالب: پایه سوم | علوم | فصل آب | دانش‌آموز چرخه آب را درست توضیح می‌دهد اما در تشخیص تبخیر و میعان مشکل دارد.\n"
+            "لطفاً نام یا اطلاعات هویتی دانش‌آموز را ارسال نکنید. سطح نهایی را خود معلم تأیید می‌کند."
+        )
+        return
     if "صفحه خاص" in text: await menu_page(update, ctx); return
     if "راهنما" in text: await menu_help(update, ctx); return
     if "ابزارها و مدیریت" in text or "پنل مدیریت" in text:

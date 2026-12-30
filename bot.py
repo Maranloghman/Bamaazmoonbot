@@ -1,4 +1,4 @@
-import os, re, json, gzip, html, ast, time, asyncio, requests, fitz
+import os, re, json, gzip, html, ast, time, asyncio, threading, requests, fitz
 import google.generativeai as genai
 import arabic_reshaper
 from bidi.algorithm import get_display
@@ -65,6 +65,7 @@ FONTS_REGISTERED = False
 RUNTIME_SETTINGS = {"school_name": "آموزشگاه"}
 AI_CACHE = {}
 LAST_AI_CALL = 0.0
+AI_CALL_LOCK = threading.Lock()
 FONT_REG = "cache/Vazirmatn-Regular.ttf"
 FONT_BOLD = "cache/Vazirmatn-Bold.ttf"
 
@@ -391,8 +392,16 @@ def call_groq(prompt, json_mode=False):
             if r.status_code == 200:
                 txt = r.json()["choices"][0]["message"]["content"].strip()
                 if txt: return txt
-            else: print("Groq error:", model_name, r.status_code, r.text[:200])
-        except Exception as e: print("Groq exception:", e)
+            else:
+                print("Groq error:", model_name, r.status_code, r.text[:200])
+                if r.status_code in (401, 403):
+                    raise RuntimeError(f"دسترسی Groq رد شد (HTTP {r.status_code}). کلید API و مجوز حساب را بررسی کنید.")
+                if r.status_code == 429:
+                    raise RuntimeError("محدودیت نرخ یا سهمیه Groq فعال شده است؛ بعداً دوباره تلاش کنید.")
+        except RuntimeError:
+            raise
+        except Exception as e:
+            print("Groq exception:", e)
     raise Exception("Groq هم جواب نداد")
 
 def call_gemini_once(prompt, json_mode=False):
@@ -412,15 +421,20 @@ def call_gemini_once(prompt, json_mode=False):
 def call_ai(prompt, json_mode=False):
     global LAST_AI_CALL
     cache_key = str(hash(prompt))
-    if cache_key in AI_CACHE: return AI_CACHE[cache_key]
-    now = time.time(); wait_s = 3 - (now - LAST_AI_CALL)
-    if wait_s > 0: time.sleep(wait_s)
-    LAST_AI_CALL = time.time()
-    try:
-        txt = call_gemini_once(prompt, json_mode=json_mode); AI_CACHE[cache_key] = txt; return txt
-    except Exception as e:
-        print("Gemini failed, switching to Groq...", str(e)[:150])
-        txt = call_groq(prompt, json_mode=json_mode); AI_CACHE[cache_key] = txt; return txt
+    with AI_CALL_LOCK:
+        if cache_key in AI_CACHE:
+            return AI_CACHE[cache_key]
+        wait_s = 3 - (time.time() - LAST_AI_CALL)
+        if wait_s > 0:
+            time.sleep(wait_s)
+        LAST_AI_CALL = time.time()
+        try:
+            txt = call_gemini_once(prompt, json_mode=json_mode)
+        except Exception as e:
+            print("Gemini failed, switching to Groq...", str(e)[:150])
+            txt = call_groq(prompt, json_mode=json_mode)
+        AI_CACHE[cache_key] = txt
+        return txt
 
 def normalize_question_item(q):
     if not isinstance(q, dict): return None
@@ -1451,6 +1465,41 @@ async def on_mc_done(update, ctx):
         f"فصل‌های انتخاب‌شده: {len(indices)}\nچه محتوایی بسازیم؟",
         reply_markup=kb
     )
+# Persistent repository-level settings (GitHub Actions repository variables)
+def load_runtime_settings():
+    if not GH_TOKEN:
+        print("GH_TOKEN/GITHUB_TOKEN is unavailable; using default runtime settings.")
+        return
+    try:
+        url = f"https://api.github.com/repos/{GH_REPO}/actions/variables/SCHOOL_NAME"
+        response = requests.get(url, headers={"Authorization": f"Bearer {GH_TOKEN}", "Accept": "application/vnd.github+json"}, timeout=15)
+        if response.status_code == 200:
+            value = str(response.json().get("value", "")).strip()
+            if value: RUNTIME_SETTINGS["school_name"] = value[:60]
+        elif response.status_code != 404:
+            print("Could not load SCHOOL_NAME repository variable:", response.status_code, response.text[:200])
+    except Exception as exc:
+        print("Could not load persistent settings:", repr(exc)[:200])
+
+def save_school_name(value):
+    if not GH_TOKEN: return False, "توکن دسترسی پایدار تنظیم نشده است."
+    url = f"https://api.github.com/repos/{GH_REPO}/actions/variables/SCHOOL_NAME"
+    headers = {"Authorization": f"Bearer {GH_TOKEN}", "Accept": "application/vnd.github+json"}
+    try:
+        check = requests.get(url, headers=headers, timeout=15)
+        if check.status_code == 200:
+            response = requests.patch(url, headers=headers, json={"name": "SCHOOL_NAME", "value": value}, timeout=15)
+        elif check.status_code == 404:
+            response = requests.post(f"https://api.github.com/repos/{GH_REPO}/actions/variables", headers=headers, json={"name": "SCHOOL_NAME", "value": value}, timeout=15)
+        else:
+            return False, f"بررسی تنظیمات ناموفق بود (HTTP {check.status_code})."
+        if response.status_code in (201, 204):
+            RUNTIME_SETTINGS["school_name"] = value
+            return True, "نام آموزشگاه ذخیره شد."
+        return False, f"ذخیره تنظیمات ناموفق بود (HTTP {response.status_code})."
+    except Exception as exc:
+        return False, f"خطا در ذخیره تنظیمات: {str(exc)[:120]}"
+
 # Admin
 async def admin_cmd(update, ctx):
     if not is_admin(update.effective_user.id): await update.message.reply_text("⛔ فقط مدیر."); return
@@ -1503,8 +1552,11 @@ async def on_text_general(update, ctx):
     if ctx.user_data.get("awaiting_school"):
         if not is_admin(update.effective_user.id): return
         new_name = text[:60]
-        if new_name: RUNTIME_SETTINGS["school_name"] = new_name; await update.message.reply_text(f"✅ نام آموزشگاه به «{new_name}» تغییر یافت.")
-        else: await update.message.reply_text("نام نامعتبر.")
+        if new_name:
+            ok, message = await asyncio.to_thread(save_school_name, new_name)
+            await update.message.reply_text(("✅ " if ok else "❌ ") + message)
+        else:
+            await update.message.reply_text("نام نامعتبر.")
         ctx.user_data["awaiting_school"] = False; return
     await update.message.reply_text("لطفاً از منوی پایین استفاده کنید یا /start را بزنید.", reply_markup=main_menu_keyboard(update.effective_user.id))
 
@@ -1515,6 +1567,9 @@ async def error_handler(update, ctx):
     except Exception: pass
 
 def main():
+    if not BOT_TOKEN:
+        raise RuntimeError("BOT_TOKEN تنظیم نشده است.")
+    load_runtime_settings()
     app = ApplicationBuilder().token(BOT_TOKEN).build(); app.add_error_handler(error_handler)
     app.add_handler(CommandHandler("start", start)); app.add_handler(CommandHandler("admin", admin_cmd))
     app.add_handler(CallbackQueryHandler(on_enter, pattern=r"^enter$"))

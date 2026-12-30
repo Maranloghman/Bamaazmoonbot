@@ -23,7 +23,7 @@ SUBJECTS = {
     "social": {"label": "تعلیمات اجتماعی", "keywords": ["مطالعات اجتماعی", "تعلیمات اجتماعی", "اجتماعی"]},
 }
 GRADE_SUBJECTS = {
-    1: ["math", "farsi", "science"], 2: ["math", "farsi", "science"],
+    1: ["math", "farsi"], 2: ["math", "farsi"],
     3: ["math", "farsi", "science", "social"], 4: ["math", "farsi", "science", "social"],
     5: ["math", "farsi", "science", "social"], 6: ["math", "farsi", "science", "social"],
 }

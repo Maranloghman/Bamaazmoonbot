@@ -7,7 +7,7 @@ on:
     - cron: '0 */6 * * *'
 
 concurrency:
-  group: telegram-bot
+  group: telegram-bot-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:

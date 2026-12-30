@@ -356,6 +356,15 @@ def extract_book_data(pdf_path, titles_list=None):
     if titles_list:
         meta = find_chapters_by_titles(norm, titles_list)
         print(f"   titles.json/override: {len(meta)} عنوان")
+        # Focused diagnostic: verify that the Grade 3 Persian lesson title exists
+        # in the downloaded textbook and whether the title matcher found it.
+        if any("بوی نرگس" in norm_fa(str(item.get("title", "") if isinstance(item, dict) else item)) for item in titles_list):
+            hits = [i for i, page_text in enumerate(norm) if norm_compact("بوی نرگس") in norm_compact(page_text)]
+            print("   [VERIFY 3:farsi] exact-title page hits:", hits)
+            print("   [VERIFY 3:farsi] matched boundaries:", json.dumps(meta, ensure_ascii=False))
+            for page_index in hits[:3]:
+                excerpt = clean_line(raw[page_index])[:500]
+                print(f"   [VERIFY 3:farsi] page {page_index + 1} excerpt: {excerpt}")
     if not meta or len(meta) < 2:
         outline_ch = extract_chapters_from_outline(doc)
         if len(outline_ch) >= 2: print(f"   outline: {len(outline_ch)}"); meta = outline_ch

@@ -13,6 +13,7 @@ from game_engine import generate_game_package, create_game_html as create_advent
 from teacher_tools import generate_teacher_material, create_teacher_material_html
 from assessment_tools import generate_descriptive_assessment, create_assessment_html
 from question_validation import is_supported_question_type, has_distinct_options, is_answer_index, is_true_false_answer
+from document_intake import extract_document_text, DocumentIntakeError
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
@@ -1625,9 +1626,165 @@ def trigger_github_cache_workflow():
         return (True, "درخواست ارسال شد.") if r.status_code == 204 else (False, f"خطا ({r.status_code})")
     except Exception as e: return False, f"خطا: {e}"
 
+
+# Teacher document intake (PDF/DOCX)
+async def on_document_upload(update, ctx):
+    message = update.message
+    doc = message.document if message else None
+    if not doc:
+        return
+    filename = (doc.file_name or "").strip()
+    suffix = os.path.splitext(filename.lower())[1]
+    if suffix not in (".pdf", ".docx"):
+        await message.reply_text("فعلاً فقط فایل PDF و Word با پسوند DOCX پذیرفته می‌شود.")
+        return
+    if doc.file_size and doc.file_size > 10 * 1024 * 1024:
+        await message.reply_text("حجم فایل نباید بیشتر از ۱۰ مگابایت باشد.")
+        return
+    await message.reply_text("فایل دریافت شد؛ در حال استخراج متن... ⏳")
+    try:
+        telegram_file = await ctx.bot.get_file(doc.file_id)
+        payload = bytes(await telegram_file.download_as_bytearray())
+        extracted = await asyncio.to_thread(extract_document_text, filename, payload)
+    except DocumentIntakeError as exc:
+        await message.reply_text(str(exc))
+        return
+    except Exception as exc:
+        print("Document upload failed:", repr(exc)[:400])
+        await message.reply_text("دریافت یا خواندن فایل با مشکل روبه‌رو شد. لطفاً دوباره تلاش کنید.")
+        return
+    ctx.user_data["document_source"] = {
+        "filename": filename[:120],
+        "text": extracted["text"],
+        "format": extracted["format"],
+        "pages": extracted["pages"],
+    }
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton("📚 طرح درس", callback_data="docact:lesson"),
+         InlineKeyboardButton("💡 محتوای آموزشی", callback_data="docact:content")],
+        [InlineKeyboardButton("📝 طراحی نمونه سؤال", callback_data="docact:quiz"),
+         InlineKeyboardButton("🧩 طراحی کاربرگ", callback_data="docact:worksheet")],
+        [InlineKeyboardButton("لغو", callback_data="docact:cancel")],
+    ])
+    await message.reply_text(
+        f"متن فایل با موفقیت استخراج شد.\n"
+        f"صفحات: {to_fa_digits(extracted['pages'])} | حجم متن: {to_fa_digits(len(extracted['text']))} نویسه\n\n"
+        "از این متن برای چه کاری استفاده کنیم؟",
+        reply_markup=kb
+    )
+
+async def on_document_action(update, ctx):
+    q = update.callback_query
+    await q.answer()
+    action = q.data.split(":", 1)[1]
+    if action == "cancel":
+        ctx.user_data.pop("document_source", None)
+        ctx.user_data.pop("awaiting_doc_details", None)
+        await q.edit_message_text("فرآیند استفاده از فایل لغو شد.")
+        return
+    if action not in ("lesson", "content", "quiz", "worksheet"):
+        await q.edit_message_text("درخواست نامعتبر است.")
+        return
+    if not ctx.user_data.get("document_source"):
+        await q.edit_message_text("فایل قبلی در دسترس نیست؛ لطفاً دوباره فایل را ارسال کنید.")
+        return
+    ctx.user_data["awaiting_doc_details"] = action
+    await q.edit_message_text(
+        "لطفاً پایه، درس و مبحث را با این قالب بفرستید:\n"
+        "پایه سوم | علوم | فصل آب\n\n"
+        "فقط اطلاعات آموزشی را ارسال کنید و نام یا مشخصات دانش‌آموزان را ننویسید."
+    )
+
+async def process_document_request(update, ctx, details_text):
+    action = ctx.user_data.get("awaiting_doc_details")
+    source = ctx.user_data.get("document_source")
+    if not action or not source:
+        ctx.user_data.pop("awaiting_doc_details", None)
+        await update.message.reply_text("اطلاعات فایل در دسترس نیست؛ لطفاً فایل را دوباره ارسال کنید.")
+        return
+    parts = [part.strip() for part in details_text.split("|", 2)]
+    if len(parts) != 3 or not all(parts):
+        await update.message.reply_text("قالب اطلاعات کامل نیست. نمونه: پایه سوم | علوم | فصل آب")
+        return
+    grade_label, subject_label, topic = parts
+    grade_match = re.search(r"([1-6])", to_ascii_digits(grade_label))
+    if not grade_match:
+        grade_match = re.search(r"(اول|دوم|سوم|چهارم|پنجم|ششم)", grade_label)
+        grade_words = {"اول": 1, "دوم": 2, "سوم": 3, "چهارم": 4, "پنجم": 5, "ششم": 6}
+        grade = grade_words.get(grade_match.group(1), 0) if grade_match else 0
+    else:
+        grade = int(grade_match.group(1))
+    if grade not in GRADE_NAMES:
+        await update.message.reply_text("پایه باید از اول تا ششم دبستان باشد.")
+        return
+    subject_key = next((key for key, value in SUBJECTS.items()
+                        if value["label"] == subject_label or key == subject_label.lower()), None)
+    if not subject_key:
+        aliases = {"اجتماعی": "social", "مطالعات اجتماعی": "social", "هوش": "iq",
+                   "استعداد تحلیلی": "iq", "علوم تجربی": "science"}
+        subject_key = aliases.get(subject_label)
+    if not subject_key or subject_key not in GRADE_SUBJECTS.get(grade, []):
+        await update.message.reply_text("نام درس با پایه انتخاب‌شده سازگار نیست؛ نام درس را مانند «علوم» یا «ریاضی» بنویسید.")
+        return
+    ctx.user_data.pop("awaiting_doc_details", None)
+    subject = SUBJECTS[subject_key]["label"]
+    safe_topic = re.sub(r"[^\w\u0600-\u06FF]+", "_", topic)[:35] or "document"
+    await update.message.reply_text("در حال آماده‌سازی خروجی بر اساس متن فایل... ⏳")
+    try:
+        if action in ("lesson", "content"):
+            data = await asyncio.to_thread(
+                generate_teacher_material, action, GRADE_NAMES[grade], subject,
+                topic, source["text"], call_ai, parse_json_safe
+            )
+            output = f"cache/document_{action}_{update.effective_chat.id}_{safe_topic}.html"
+            await asyncio.to_thread(
+                create_teacher_material_html, output, action, GRADE_NAMES[grade],
+                subject, topic, data
+            )
+            label = "طرح درس" if action == "lesson" else "محتوای آموزشی"
+            filename = f"{label}_{subject}.html"
+        elif action == "quiz":
+            questions = await asyncio.to_thread(
+                generate_questions_mixed, grade, subject, topic, source["text"], 5, "m", "mix"
+            )
+            if not questions:
+                raise ValueError("از متن فایل سؤال معتبری تولید نشد.")
+            output = f"cache/document_quiz_{update.effective_chat.id}_{safe_topic}.pdf"
+            await asyncio.to_thread(
+                create_quiz_pdf, output, GRADE_NAMES[grade], subject, topic, questions,
+                RUNTIME_SETTINGS["school_name"], DIFF_LABELS["m"]
+            )
+            label = "نمونه سؤال"
+            filename = f"نمونه_سوال_{subject}.pdf"
+        else:
+            data = await asyncio.to_thread(
+                generate_worksheet_data, grade, subject, topic, source["text"], 5, "m"
+            )
+            output = f"cache/document_worksheet_{update.effective_chat.id}_{safe_topic}.pdf"
+            await asyncio.to_thread(
+                create_worksheet_pdf, output, GRADE_NAMES[grade], subject, topic, data,
+                RUNTIME_SETTINGS["school_name"], DIFF_LABELS["m"]
+            )
+            label = "کاربرگ"
+            filename = f"کاربرگ_{subject}.pdf"
+    except Exception as exc:
+        print("Document-based material generation failed:", repr(exc)[:500])
+        await update.message.reply_text(f"ساخت خروجی کامل نشد: {str(exc)[:180]}")
+        return
+    ctx.user_data.pop("document_source", None)
+    await update.message.reply_text(f"✅ {label} بر اساس متن فایل آماده شد.")
+    with open(output, "rb") as file:
+        await update.effective_chat.send_document(
+            document=file, filename=filename,
+            caption=f"{label} | {GRADE_NAMES[grade]} | {subject}\nمبحث: {topic}\nمنبع: فایل ارسالی معلم"
+        )
+
 async def on_text_general(update, ctx):
     text = (update.message.text or "").strip()
     if "منوی اصلی" in text: ctx.user_data.pop("awaiting_tg_answer", None); await menu_home(update, ctx); return
+    if ctx.user_data.get("awaiting_doc_details"):
+        await process_document_request(update, ctx, text)
+        return
     if ctx.user_data.get("awaiting_assessment"):
         parts = [part.strip() for part in text.split("|", 3)]
         if len(parts) != 4 or not all(parts):
@@ -1741,7 +1898,9 @@ def main():
     app.add_handler(CallbackQueryHandler(on_mc_all, pattern=r"^mcall$"))
     app.add_handler(CallbackQueryHandler(on_mc_clear, pattern=r"^mcclr$"))
     app.add_handler(CallbackQueryHandler(on_mc_done, pattern=r"^mcdone$"))
+    app.add_handler(CallbackQueryHandler(on_document_action, pattern=r"^docact:"))
     app.add_handler(CallbackQueryHandler(admin_panel_cb, pattern=r"^admin_"))
+    app.add_handler(MessageHandler(filters.Document.ALL, on_document_upload))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text_general))
     app.run_polling()
 

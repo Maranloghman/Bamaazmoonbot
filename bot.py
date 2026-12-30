@@ -1666,9 +1666,15 @@ async def on_document_upload(update, ctx):
          InlineKeyboardButton("🧩 طراحی کاربرگ", callback_data="docact:worksheet")],
         [InlineKeyboardButton("لغو", callback_data="docact:cancel")],
     ])
+    ocr_pages = extracted.get("ocr_pages", 0)
+    ocr_note = (
+        f"\nصفحات تصویری خوانده‌شده با OCR فارسی: {to_fa_digits(ocr_pages)}"
+        if ocr_pages else ""
+    )
     await message.reply_text(
         f"متن فایل با موفقیت استخراج شد.\n"
-        f"صفحات: {to_fa_digits(extracted['pages'])} | حجم متن: {to_fa_digits(len(extracted['text']))} نویسه\n\n"
+        f"صفحات: {to_fa_digits(extracted['pages'])} | حجم متن: {to_fa_digits(len(extracted['text']))} نویسه"
+        f"{ocr_note}\n\n"
         "از این متن برای چه کاری استفاده کنیم؟",
         reply_markup=kb
     )

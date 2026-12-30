@@ -123,6 +123,7 @@ class TeacherToolsTests(unittest.TestCase):
         payload["engage"]["evidence"] = "باد می‌وزد و صدای باران را می‌شنوم."
         payload["homework"]["concept"] = "صدای طبیعت"
         payload["homework"]["evidence"] = "باد می‌وزد و صدای باران را می‌شنوم."
+        payload["homework"]["text"] = "دانش‌آموز صدای باران را از متن پیدا می‌کند."
         with self.assertRaisesRegex(ValueError, "فقط بخشی از متن"):
             self.generate("lesson", payload)
 

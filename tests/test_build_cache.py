@@ -1,0 +1,65 @@
+import unittest
+from unittest.mock import patch
+
+import build_cache
+
+
+class FakePage:
+    def __init__(self, text):
+        self.text = text
+
+    def get_text(self, mode):
+        return self.text
+
+
+class FakeDocument:
+    def __init__(self, pages):
+        self.pages = [FakePage(page) for page in pages]
+
+    def __iter__(self):
+        return iter(self.pages)
+
+    def get_toc(self, simple=True):
+        return []
+
+    def close(self):
+        pass
+
+
+class BuildCacheTests(unittest.TestCase):
+    def test_specific_lesson_title_wins_over_generic_lesson_number(self):
+        pages = [
+            "در درس ۹ درباره خواندن و نوشتن گفت‌وگو می‌کنیم.",
+            "درس ۹: بوی نرگس\nبوی نرگس را در این متن می‌خوانیم.",
+        ]
+        item = {"title": "درس ۹: بوی نرگس", "search": "درس ۹"}
+        self.assertEqual(build_cache.find_page_for_title(pages, item), 1)
+
+    def test_missing_titles_are_not_assigned_guessed_page_numbers(self):
+        pages = [
+            "درس اول: آب\nمتن واقعی درس اول درباره آب است.",
+            "یک صفحه میانی بدون عنوان درس.",
+            "پایان کتاب و واژه‌نامه.",
+        ]
+        titles = [
+            {"title": "درس اول: آب", "search": "درس اول"},
+            {"title": "درس دوم: ابر", "search": "درس دوم"},
+            {"title": "درس سوم: مدرسه", "search": "درس سوم"},
+        ]
+        result = build_cache.find_chapters_by_titles(pages, titles)
+        self.assertEqual(result, [{"page": 0, "title": "درس اول: آب"}])
+
+    def test_unreliable_book_has_no_fabricated_equal_section_chapters(self):
+        pages = [
+            "این صفحه فقط متن عادی دارد و عنوان درس مشخصی در آن نیست.",
+            "این هم یک صفحه دیگر بدون عنوان فصل یا درس است.",
+            "متن پایانی کتاب بدون نشانه مرزبندی فصل‌ها.",
+        ]
+        with patch.object(build_cache.fitz, "open", return_value=FakeDocument(pages)):
+            data = build_cache.extract_book_data("fake.pdf")
+        self.assertEqual(data["chapters"], [])
+        self.assertEqual(len(data["pages"]), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

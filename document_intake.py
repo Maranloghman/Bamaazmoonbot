@@ -1,4 +1,4 @@
-Safe text extraction for teacher-provided PDF and DOCX files.
+"""Safe text extraction for teacher-provided PDF and DOCX files."""
 
 from __future__ import annotations
 

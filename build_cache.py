@@ -185,26 +185,33 @@ def extract_chapter_info(title):
     return None, None
 
 def title_search_terms(title):
+    """Return deterministic, title-specific search terms before generic lesson numbers."""
     t = norm_fa(title)
     clean = re.sub(r"^(?:فصل|درس|بخش|واحد|تم|نگاره)\s*[0-9۰-۹]+\s*[:.\-]?\s*", "", t).strip()
-    terms = set()
-    for s in (t, clean):
-        if s and len(s) >= 2: terms.add(norm_compact(s))
+    out = []
+
+    def add(value):
+        term = norm_compact(value)
+        if len(term) >= 2 and term not in out:
+            out.append(term)
+
+    if clean:
+        add(clean)
+        parts = clean.split()
+        if len(parts) >= 2:
+            add(" ".join(parts[:2]))
+            add(" ".join(parts[-2:]))
     prefix, num = extract_chapter_info(title)
     if prefix and num:
         if num.isdigit():
             word = ORDINAL_REVERSE.get(num)
-            if word: terms.add(norm_compact(f"{prefix} {word}"))
+            if word:
+                add(f"{prefix} {word}")
         else:
             digit = ORDINAL_MAP.get(num)
-            if digit: terms.add(norm_compact(f"{prefix} {digit}"))
-    if clean:
-        parts = clean.split()
-        if len(parts) >= 2: terms.add(norm_compact(" ".join(parts[:2])))
-        if len(parts) >= 3: terms.add(norm_compact(" ".join(parts[-2:])))
-    out = []
-    for x in terms:
-        if len(x) >= 2 and x not in out: out.append(x)
+            if digit:
+                add(f"{prefix} {digit}")
+    add(t)
     return out
 
 def find_page_by_number(pages_norm, prefix, num, min_idx):
@@ -230,64 +237,60 @@ def find_page_by_number(pages_norm, prefix, num, min_idx):
 
 def find_page_for_title(pages_norm, item, min_idx=0):
     if isinstance(item, dict):
-        if isinstance(item.get("page"), int) and item["page"] > 0: return item["page"] - 1
-        title = item.get("title",""); search = item.get("search") or title
+        if isinstance(item.get("page"), int) and item["page"] > 0:
+            return item["page"] - 1
+        title = item.get("title", "")
+        search = item.get("search") or title
     else:
-        title = str(item); search = title
-    terms = title_search_terms(search)
-    for idx in range(min_idx, len(pages_norm)):
-        ptxt = pages_norm[idx]
-        if is_toc_page(ptxt): continue
-        head_area = norm_compact("\n".join(ptxt.splitlines()[:25]))
-        if any(term and term in head_area for term in terms): return idx
-    for idx in range(min_idx, len(pages_norm)):
-        ptxt = pages_norm[idx]
-        if is_toc_page(ptxt): continue
-        if any(term and term in norm_compact(ptxt) for term in terms): return idx
+        title = str(item)
+        search = title
+
+    # Search the actual lesson name first. A generic term such as "درس ۹"
+    # must not win over the distinctive title "بوی نرگس".
+    specific_terms = title_search_terms(title)
+    fallback_terms = [term for term in title_search_terms(search) if term not in specific_terms]
+
+    def find_terms(terms, start, in_heading=True):
+        for term in terms:
+            for idx in range(start, len(pages_norm)):
+                ptxt = pages_norm[idx]
+                if is_toc_page(ptxt):
+                    continue
+                area = "\n".join(ptxt.splitlines()[:25]) if in_heading else ptxt
+                if term and term in norm_compact(area):
+                    return idx
+        return None
+
+    for terms in (specific_terms, fallback_terms):
+        if not terms:
+            continue
+        page = find_terms(terms, max(0, min_idx), True)
+        if page is not None:
+            return page
+        page = find_terms(terms, max(0, min_idx), False)
+        if page is not None:
+            return page
+
     prefix, num = extract_chapter_info(title)
-    pg = find_page_by_number(pages_norm, prefix, num, min_idx)
-    if pg is not None: return pg
-    for idx in range(0, len(pages_norm)):
-        ptxt = pages_norm[idx]
-        if is_toc_page(ptxt): continue
-        head_area = norm_compact("\n".join(ptxt.splitlines()[:25]))
-        if any(term and term in head_area for term in terms): return idx
+    page = find_page_by_number(pages_norm, prefix, num, max(0, min_idx))
+    if page is not None:
+        return page
+
     return None
 
 def find_chapters_by_titles(pages_norm, titles_list):
-    results, last_page = [], 0
+    """Keep only chapter boundaries found in the PDF; never invent page positions."""
+    out = []
+    last_page = -1
     for item in titles_list:
         title = item.get("title") if isinstance(item, dict) else str(item)
-        pg = find_page_for_title(pages_norm, item, max(0, last_page))
-        if pg is None: pg = find_page_for_title(pages_norm, item, max(0, last_page - 5))
-        if pg is not None and pg >= last_page:
-            results.append({"page": pg, "title": title, "found": True}); last_page = pg
-        else:
-            results.append({"page": None, "title": title, "found": False})
-    n = len(results)
-    found_count = sum(1 for r in results if r["found"])
-    # اگر خیلی کم پیدا شد، توزیع مساوی بین صفحات انجام بده
-    if found_count < max(2, n * 0.4):
-        total_pages = len(pages_norm)
-        start_page = 2
-        end_page = max(total_pages - 1, start_page + 1)
-        step = max((end_page - start_page) / max(n, 1), 1)
-        for i, r in enumerate(results):
-            r["page"] = min(int(start_page + i * step), total_pages - 1)
-            r["found"] = True
-    else:
-        for i, r in enumerate(results):
-            if r["found"]: continue
-            prev_p = next((results[j]["page"] for j in range(i-1,-1,-1) if results[j]["found"]), None)
-            next_p = next((results[j]["page"] for j in range(i+1,n) if results[j]["found"]), None)
-            if prev_p is not None and next_p is not None: r["page"] = (prev_p + next_p)//2
-            elif prev_p is not None: r["page"] = prev_p + 1
-            elif next_p is not None: r["page"] = max(0, next_p - 1)
-            else: r["page"] = 0
-            r["found"] = True
-    out, last = [], 0
-    for r in results:
-        pg = max(r["page"], last); out.append({"page": pg, "title": r["title"]}); last = pg
+        page = find_page_for_title(pages_norm, item, max(0, last_page))
+        if page is None and last_page >= 0:
+            page = find_page_for_title(pages_norm, item, max(0, last_page - 5))
+        if page is None or page <= last_page:
+            continue
+        out.append({"page": page, "title": title})
+        last_page = page
     return out
 
 HEAD_RE = re.compile(
@@ -361,8 +364,8 @@ def extract_book_data(pdf_path, titles_list=None):
         if len(regex_ch) >= 2: print(f"   regex: {len(regex_ch)}"); meta = regex_ch
     doc.close()
     if not meta or len(meta) < 2:
-        total = len(raw); step = max(total//5, 1)
-        meta = [{"page": i, "title": f"بخش {idx+1}"} for idx,i in enumerate(range(0,total,step))][:5]
+        print("⚠️ مرزبندی فصل‌ها قابل اطمینان نیست؛ از ساخت فصل‌های حدسی خودداری شد.")
+        return {"chapters": [], "pages": [clean_line(p) for p in raw]}
     return {"chapters": build_chapters_from_pages(raw, meta)[:30], "pages": [clean_line(p) for p in raw]}
 
 def main():

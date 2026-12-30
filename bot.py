@@ -384,7 +384,7 @@ def call_groq(prompt, json_mode=False):
     headers = {"Authorization": f"Bearer {GROQ_KEY}", "Content-Type": "application/json"}
     for model_name in GROQ_MODELS:
         try:
-            payload = {"model": model_name, "messages": [{"role": "system", "content": "تو یک دستیار آموزشی دقیق هستی. فقط خروجی خواسته شده را بده."}, {"role": "user", "content": prompt}], "temperature": 0.2, "max_tokens": 2000}
+            payload = {"model": model_name, "messages": [{"role": "system", "content": "تو یک دستیار آموزشی دقیق هستی. فقط خروجی خواسته شده را بده."}, {"role": "user", "content": prompt}], "temperature": 0.2, "max_tokens": 4096}
             if json_mode: payload["response_format"] = {"type": "json_object"}
             r = requests.post(url, headers=headers, json=payload, timeout=60)
             if r.status_code == 200:
@@ -399,7 +399,7 @@ def call_gemini_once(prompt, json_mode=False):
     for model_name in MODEL_CANDIDATES:
         try:
             m = genai.GenerativeModel(model_name)
-            gen_cfg = {"temperature": 0.2, "max_output_tokens": 1800}
+            gen_cfg = {"temperature": 0.2, "max_output_tokens": 4096}
             if json_mode: gen_cfg["response_mime_type"] = "application/json"
             resp = m.generate_content(prompt, generation_config=gen_cfg, request_options={"timeout": 50})
             txt = (resp.text or "").strip()
@@ -492,18 +492,19 @@ def generate_questions_mixed(grade, book_title, title, text, n, difficulty, qtyp
     collected = []
     seen = set()
     last_error = None
-    max_attempts = 5
+    max_attempts = 7
 
     for attempt in range(max_attempts):
         remaining = requested - len(collected)
         if remaining <= 0:
             break
+        batch_size = min(remaining, 4)
         previous = [item["q"] for item in collected]
         previous_text = "\n".join(f"- {item}" for item in previous) if previous else "هنوز سوالی تولید نشده است."
         prompt = f"""نقش تو: طراح حرفه‌ای سوالات آموزشی و ارزشیابی برای دانش‌آموزان {GRADE_NAMES.get(grade, str(grade))}.
 منبع: کتاب «{book_title}»، مبحث «{title}».
 از متن منبع فقط سوال‌های مرتبط و قابل پاسخ بساز.
-تعداد موردنیاز در این نوبت: دقیقاً {remaining} سوال جدید.
+تعداد موردنیاز در این نوبت: دقیقاً {batch_size} سوال جدید. در هر پاسخ فقط همین تعداد را تولید کن تا ساختار JSON کامل بماند.
 سطح انتخاب‌شده توسط کاربر: {diff_display}.
 معیار الزامی سطح دشواری: {diff_rubric}
 نوع سوال: {type_labels[qtype_mode]}
@@ -520,7 +521,7 @@ def generate_questions_mixed(grade, book_title, title, text, n, difficulty, qtyp
 
 خروجی فقط JSON معتبر و بدون توضیح اضافه، با ساختار:
 {{"questions":[{{"type":"mcq","q":"متن سوال","options":["گزینه ۱","گزینه ۲","گزینه ۳","گزینه ۴"],"answer":0,"explain":"دلیل کوتاه پاسخ"}}]}}
-برای tf از options لازم نیست و answer باید ۰ یا ۱ باشد. برای blank و short مقدار answer متنی باشد.
+برای tf از options لازم نیست و answer باید ۰ یا ۱ باشد. برای blank و short مقدار answer متنی باشد. توضیح هر پاسخ حداکثر یک جمله کوتاه باشد.
 متن منبع:
 {snippet}
 """

@@ -83,6 +83,26 @@ class TeacherToolsTests(unittest.TestCase):
             "recap": "جمع‌بندی"
         }
 
+    def test_retries_once_when_model_omits_source_alignment(self):
+        payload = self.lesson_payload()
+        responses = [
+            {key: value for key, value in payload.items() if key != "source_alignment"},
+            {"source_alignment": payload["source_alignment"]},
+        ]
+        calls = []
+        def fake_ai(prompt, json_mode=False):
+            self.assertTrue(json_mode)
+            calls.append(prompt)
+            return json.dumps(responses.pop(0), ensure_ascii=False)
+
+        data = generate_teacher_material(
+            "lesson", "پایه سوم دبستان", "فارسی", "بوی نرگس",
+            self.source_text(), fake_ai, json.loads
+        )
+        self.assertEqual(len(calls), 2)
+        self.assertIn("فقط همین بخش را اکنون تولید کن", calls[1])
+        self.assertEqual(len(data["source_alignment"]["concepts"]), 4)
+
     def test_generates_complete_grade_appropriate_lesson_plan(self):
         data, prompt = self.generate("lesson", self.lesson_payload(), "پایه دوم دبستان")
         self.assertEqual(len(data["objectives"]), 3)

@@ -11,17 +11,55 @@ from docx import Document
 
 MAX_FILE_BYTES = 10 * 1024 * 1024
 MAX_PDF_PAGES = 50
+MAX_OCR_PAGES = 12
 MAX_TEXT_CHARS = 50_000
+OCR_PAGE_TIMEOUT_SECONDS = 15
+
 
 class DocumentIntakeError(ValueError):
     pass
 
+
 def _clean_text(value: str) -> str:
-    value = (value or '').replace('\x00', '')
-    value = value.replace('\r\n', '\n').replace('\r', '\n')
-    value = re.sub(r'[ \t]+', ' ', value)
-    value = re.sub(r'\n{3,}', '\n\n', value)
+    value = (value or '').replace('\\x00', '')
+    value = value.replace('\\r\\n', '\\n').replace('\\r', '\\n')
+    value = re.sub(r'[ \\t]+', ' ', value)
+    value = re.sub(r'\\n{3,}', '\\n\\n', value)
     return value.strip()
+
+
+def _ocr_pdf_page(page) -> str:
+    """OCR one image-based PDF page with the local Persian/English Tesseract models."""
+    try:
+        import pytesseract
+        from PIL import Image
+
+        pixmap = page.get_pixmap(
+            matrix=fitz.Matrix(2, 2),
+            colorspace=fitz.csGRAY,
+            alpha=False,
+        )
+        image = Image.open(io.BytesIO(pixmap.tobytes('png')))
+        return pytesseract.image_to_string(
+            image,
+            lang='fas+eng',
+            config='--psm 6',
+            timeout=OCR_PAGE_TIMEOUT_SECONDS,
+        )
+    except ImportError as exc:
+        raise DocumentIntakeError(
+            'امکان OCR روی این سرور نصب نیست؛ لطفاً نسخه متنی PDF را ارسال کنید.'
+        ) from exc
+    except Exception as exc:
+        message = str(exc).lower()
+        if 'tesseract' in message or 'language' in message or 'fas' in message:
+            raise DocumentIntakeError(
+                'موتور OCR فارسی در دسترس نیست؛ لطفاً کمی بعد یا با نسخه متنی فایل تلاش کنید.'
+            ) from exc
+        raise DocumentIntakeError(
+            'خواندن یکی از صفحات تصویری با OCR ناموفق بود؛ کیفیت تصویر را بررسی کنید.'
+        ) from exc
+
 
 def extract_document_text(filename: str, content: bytes) -> dict:
     if not isinstance(filename, str) or not filename.strip():
@@ -30,7 +68,10 @@ def extract_document_text(filename: str, content: bytes) -> dict:
         raise DocumentIntakeError('فایل خالی یا نامعتبر است.')
     if len(content) > MAX_FILE_BYTES:
         raise DocumentIntakeError('حجم فایل نباید بیشتر از ۱۰ مگابایت باشد.')
+
     suffix = Path(filename).suffix.lower()
+    ocr_pages = 0
+
     if suffix == '.pdf':
         try:
             with fitz.open(stream=bytes(content), filetype='pdf') as document:
@@ -41,13 +82,34 @@ def extract_document_text(filename: str, content: bytes) -> dict:
                     raise DocumentIntakeError('فایل PDF صفحه‌ای ندارد.')
                 if page_count > MAX_PDF_PAGES:
                     raise DocumentIntakeError('PDF نباید بیشتر از ۵۰ صفحه داشته باشد.')
-                chunks = [page.get_text('text') for page in document]
+
+                chunks = []
+                image_pages = []
+                for page_number, page in enumerate(document):
+                    page_text = page.get_text('text')
+                    chunks.append(page_text)
+                    if len(_clean_text(page_text)) < 40 and page.get_images(full=True):
+                        image_pages.append(page_number)
+
+                if len(image_pages) > MAX_OCR_PAGES:
+                    raise DocumentIntakeError(
+                        f'این PDF بیش از {MAX_OCR_PAGES} صفحه تصویری دارد. '
+                        'برای جلوگیری از پردازش ناقص، فایل را به چند بخش کوچک‌تر تقسیم کنید.'
+                    )
+
+                for page_number in image_pages:
+                    ocr_text = _ocr_pdf_page(document.load_page(page_number))
+                    chunks[page_number] = _clean_text(chunks[page_number] + '\\n' + ocr_text)
+                    ocr_pages += 1
+
         except DocumentIntakeError:
             raise
         except Exception as exc:
             raise DocumentIntakeError('فایل PDF سالم و قابل‌خواندن نیست.') from exc
-        text = _clean_text('\n\n'.join(chunks))
+
+        text = _clean_text('\\n\\n'.join(chunks))
         fmt = 'pdf'
+
     elif suffix == '.docx':
         try:
             document = Document(io.BytesIO(bytes(content)))
@@ -57,13 +119,23 @@ def extract_document_text(filename: str, content: bytes) -> dict:
                     chunks.append(' | '.join(cell.text for cell in row.cells))
         except Exception as exc:
             raise DocumentIntakeError('فایل Word معتبر یا قابل‌خواندن نیست.') from exc
-        text = _clean_text('\n'.join(chunks))
+        text = _clean_text('\\n'.join(chunks))
         page_count = 1
         fmt = 'docx'
+
     else:
         raise DocumentIntakeError('فعلاً فقط فایل PDF و Word با پسوند DOCX پشتیبانی می‌شود.')
+
     if not text:
-        raise DocumentIntakeError('متن قابل‌استخراجی در فایل پیدا نشد. اگر PDF اسکن‌شده یا تصویری است، فعلاً باید OCR به آن اضافه شود.')
+        raise DocumentIntakeError(
+            'متن قابل‌خواندنی در فایل پیدا نشد. وضوح تصویر یا کیفیت اسکن را بررسی کنید.'
+        )
     if len(text) > MAX_TEXT_CHARS:
         text = text[:MAX_TEXT_CHARS].rstrip()
-    return {'text': text, 'format': fmt, 'pages': page_count}
+
+    return {
+        'text': text,
+        'format': fmt,
+        'pages': page_count,
+        'ocr_pages': ocr_pages,
+    }

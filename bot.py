@@ -13,7 +13,8 @@ from game_engine import generate_game_package, create_game_html as create_advent
 from teacher_tools import generate_teacher_material, create_teacher_material_html
 from assessment_tools import generate_descriptive_assessment, create_assessment_html
 from question_validation import (is_supported_question_type, has_distinct_options, is_answer_index, is_true_false_answer, question_type_quotas, remaining_question_type_quotas)
-from document_intake import extract_document_text, DocumentIntakeError
+from document_intake import (extract_document_text, DocumentIntakeError,
+                              is_upload_session_expired, validate_upload_size)
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
@@ -1650,14 +1651,17 @@ async def process_teacher_upload(message, ctx, file_id, filename, file_size=None
     if suffix not in supported:
         await message.reply_text("فرمت پشتیبانی نمی‌شود؛ PDF، DOCX، PNG، JPG یا WEBP ارسال کنید.")
         return
-    if file_size and file_size > 10 * 1024 * 1024:
-        await message.reply_text("حجم فایل نباید بیشتر از ۱۰ مگابایت باشد.")
+    try:
+        validate_upload_size(0, file_size)
+    except DocumentIntakeError as exc:
+        await message.reply_text(str(exc))
         return
 
     await message.reply_text("فایل دریافت شد؛ در حال استخراج متن... ⏳")
     try:
         telegram_file = await ctx.bot.get_file(file_id)
         payload = bytes(await telegram_file.download_as_bytearray())
+        validate_upload_size(len(payload), file_size)
         extracted = await asyncio.to_thread(extract_document_text, filename, payload)
     except DocumentIntakeError as exc:
         await message.reply_text(str(exc))
@@ -1667,19 +1671,24 @@ async def process_teacher_upload(message, ctx, file_id, filename, file_size=None
         await message.reply_text("دریافت یا خواندن فایل با مشکل روبه‌رو شد. لطفاً دوباره تلاش کنید.")
         return
 
+    upload_id = str(time.time_ns())
     ctx.user_data["document_source"] = {
+        "upload_id": upload_id,
+        "uploaded_at": time.time(),
         "filename": filename[:120],
         "text": extracted["text"],
         "format": extracted["format"],
         "pages": extracted["pages"],
         "ocr_pages": extracted.get("ocr_pages", 0),
     }
+    ctx.user_data.pop("awaiting_doc_details", None)
+    ctx.user_data.pop("awaiting_doc_upload_id", None)
     kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("📚 طرح درس", callback_data="docact:lesson"),
-         InlineKeyboardButton("💡 محتوای آموزشی", callback_data="docact:content")],
-        [InlineKeyboardButton("📝 طراحی نمونه سؤال", callback_data="docact:quiz"),
-         InlineKeyboardButton("🧩 طراحی کاربرگ", callback_data="docact:worksheet")],
-        [InlineKeyboardButton("لغو", callback_data="docact:cancel")],
+        [InlineKeyboardButton("📚 طرح درس", callback_data=f"docact:lesson:{upload_id}"),
+         InlineKeyboardButton("💡 محتوای آموزشی", callback_data=f"docact:content:{upload_id}")],
+        [InlineKeyboardButton("📝 طراحی نمونه سؤال", callback_data=f"docact:quiz:{upload_id}"),
+         InlineKeyboardButton("🧩 طراحی کاربرگ", callback_data=f"docact:worksheet:{upload_id}")],
+        [InlineKeyboardButton("لغو", callback_data=f"docact:cancel:{upload_id}")],
     ])
     ocr_pages = extracted.get("ocr_pages", 0)
     ocr_note = (
@@ -1717,19 +1726,30 @@ async def on_photo_upload(update, ctx):
 async def on_document_action(update, ctx):
     q = update.callback_query
     await q.answer()
-    action = q.data.split(":", 1)[1]
+    parts = q.data.split(":", 2)
+    action = parts[1] if len(parts) > 1 else ""
+    upload_id = parts[2] if len(parts) > 2 else ""
+    source = ctx.user_data.get("document_source")
+    if not source or upload_id != source.get("upload_id"):
+        await q.edit_message_text("این دکمه مربوط به فایل قبلی است یا نشست آن منقضی شده؛ لطفاً فایل را دوباره ارسال کنید.")
+        return
+    if is_upload_session_expired(source.get("uploaded_at")):
+        ctx.user_data.pop("document_source", None)
+        ctx.user_data.pop("awaiting_doc_details", None)
+        ctx.user_data.pop("awaiting_doc_upload_id", None)
+        await q.edit_message_text("مهلت استفاده از فایل تمام شده است؛ لطفاً فایل را دوباره ارسال کنید.")
+        return
     if action == "cancel":
         ctx.user_data.pop("document_source", None)
         ctx.user_data.pop("awaiting_doc_details", None)
+        ctx.user_data.pop("awaiting_doc_upload_id", None)
         await q.edit_message_text("فرآیند استفاده از فایل لغو شد.")
         return
     if action not in ("lesson", "content", "quiz", "worksheet"):
         await q.edit_message_text("درخواست نامعتبر است.")
         return
-    if not ctx.user_data.get("document_source"):
-        await q.edit_message_text("فایل قبلی در دسترس نیست؛ لطفاً دوباره فایل را ارسال کنید.")
-        return
     ctx.user_data["awaiting_doc_details"] = action
+    ctx.user_data["awaiting_doc_upload_id"] = upload_id
     await q.edit_message_text(
         "لطفاً پایه، درس و مبحث را با این قالب بفرستید:\n"
         "پایه سوم | علوم | فصل آب\n\n"
@@ -1739,9 +1759,17 @@ async def on_document_action(update, ctx):
 async def process_document_request(update, ctx, details_text):
     action = ctx.user_data.get("awaiting_doc_details")
     source = ctx.user_data.get("document_source")
-    if not action or not source:
+    expected_upload_id = ctx.user_data.get("awaiting_doc_upload_id")
+    if not action or not source or expected_upload_id != source.get("upload_id"):
         ctx.user_data.pop("awaiting_doc_details", None)
-        await update.message.reply_text("اطلاعات فایل در دسترس نیست؛ لطفاً فایل را دوباره ارسال کنید.")
+        ctx.user_data.pop("awaiting_doc_upload_id", None)
+        await update.message.reply_text("اطلاعات فایل در دسترس نیست یا فایل جدیدی جایگزین شده است؛ لطفاً دوباره فایل را انتخاب کنید.")
+        return
+    if is_upload_session_expired(source.get("uploaded_at")):
+        ctx.user_data.pop("document_source", None)
+        ctx.user_data.pop("awaiting_doc_details", None)
+        ctx.user_data.pop("awaiting_doc_upload_id", None)
+        await update.message.reply_text("مهلت استفاده از فایل تمام شده است؛ لطفاً فایل را دوباره ارسال کنید.")
         return
     parts = [part.strip() for part in details_text.split("|", 2)]
     if len(parts) != 3 or not all(parts):
@@ -1768,6 +1796,7 @@ async def process_document_request(update, ctx, details_text):
         await update.message.reply_text("نام درس با پایه انتخاب‌شده سازگار نیست؛ نام درس را مانند «علوم» یا «ریاضی» بنویسید.")
         return
     ctx.user_data.pop("awaiting_doc_details", None)
+    ctx.user_data.pop("awaiting_doc_upload_id", None)
     subject = SUBJECTS[subject_key]["label"]
     safe_topic = re.sub(r"[^\w\u0600-\u06FF]+", "_", topic)[:35] or "document"
     await update.message.reply_text("در حال آماده‌سازی خروجی بر اساس متن فایل... ⏳")
@@ -1777,7 +1806,7 @@ async def process_document_request(update, ctx, details_text):
                 generate_teacher_material, action, GRADE_NAMES[grade], subject,
                 topic, source["text"], call_ai, parse_json_safe
             )
-            output = f"cache/document_{action}_{update.effective_chat.id}_{safe_topic}.html"
+            output = f"cache/document_{action}_{update.effective_chat.id}_{source.get('upload_id')}_{safe_topic}.html"
             await asyncio.to_thread(
                 create_teacher_material_html, output, action, GRADE_NAMES[grade],
                 subject, topic, data
@@ -1790,7 +1819,7 @@ async def process_document_request(update, ctx, details_text):
             )
             if not questions:
                 raise ValueError("از متن فایل سؤال معتبری تولید نشد.")
-            output = f"cache/document_quiz_{update.effective_chat.id}_{safe_topic}.pdf"
+            output = f"cache/document_quiz_{update.effective_chat.id}_{source.get('upload_id')}_{safe_topic}.pdf"
             await asyncio.to_thread(
                 create_quiz_pdf, output, GRADE_NAMES[grade], subject, topic, questions,
                 RUNTIME_SETTINGS["school_name"], DIFF_LABELS["m"]
@@ -1801,7 +1830,7 @@ async def process_document_request(update, ctx, details_text):
             data = await asyncio.to_thread(
                 generate_worksheet_data, grade, subject, topic, source["text"], 5, "m"
             )
-            output = f"cache/document_worksheet_{update.effective_chat.id}_{safe_topic}.pdf"
+            output = f"cache/document_worksheet_{update.effective_chat.id}_{source.get('upload_id')}_{safe_topic}.pdf"
             await asyncio.to_thread(
                 create_worksheet_pdf, output, GRADE_NAMES[grade], subject, topic, data,
                 RUNTIME_SETTINGS["school_name"], DIFF_LABELS["m"]
@@ -1812,13 +1841,19 @@ async def process_document_request(update, ctx, details_text):
         print("Document-based material generation failed:", repr(exc)[:500])
         await update.message.reply_text(f"ساخت خروجی کامل نشد: {str(exc)[:180]}")
         return
+    try:
+        with open(output, "rb") as file:
+            await update.effective_chat.send_document(
+                document=file, filename=filename,
+                caption=f"{label} | {GRADE_NAMES[grade]} | {subject}\nمبحث: {topic}\nمنبع: فایل ارسالی معلم"
+            )
+    except Exception as exc:
+        print("Document output delivery failed:", repr(exc)[:400])
+        await update.message.reply_text("فایل آماده شد اما ارسال آن ناموفق بود. لطفاً دوباره تلاش کنید؛ متن منبع هنوز در نشست شما موجود است.")
+        return
     ctx.user_data.pop("document_source", None)
+    ctx.user_data.pop("awaiting_doc_upload_id", None)
     await update.message.reply_text(f"✅ {label} بر اساس متن فایل آماده شد.")
-    with open(output, "rb") as file:
-        await update.effective_chat.send_document(
-            document=file, filename=filename,
-            caption=f"{label} | {GRADE_NAMES[grade]} | {subject}\nمبحث: {topic}\nمنبع: فایل ارسالی معلم"
-        )
 
 async def on_text_general(update, ctx):
     text = (update.message.text or "").strip()

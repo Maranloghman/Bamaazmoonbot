@@ -12,6 +12,8 @@ from document_intake import (
     MAX_IMAGE_PIXELS,
     MAX_OCR_PAGES,
     extract_document_text,
+    is_upload_session_expired,
+    validate_upload_size,
 )
 
 
@@ -108,6 +110,19 @@ class DocumentIntakeTests(unittest.TestCase):
     def test_rejects_oversized_file_before_parsing(self):
         with self.assertRaises(DocumentIntakeError):
             extract_document_text('x.pdf', b'x' * (MAX_FILE_BYTES + 1))
+
+    def test_upload_size_checks_reported_and_actual_bytes(self):
+        validate_upload_size(100, 100)
+        with self.assertRaises(DocumentIntakeError):
+            validate_upload_size(100, MAX_FILE_BYTES + 1)
+        with self.assertRaises(DocumentIntakeError):
+            validate_upload_size(MAX_FILE_BYTES + 1, 100)
+
+    def test_upload_session_expiry_and_invalid_timestamps(self):
+        self.assertFalse(is_upload_session_expired(1000, now=1001))
+        self.assertTrue(is_upload_session_expired(1000, now=2201))
+        self.assertTrue(is_upload_session_expired(None, now=1001))
+        self.assertTrue(is_upload_session_expired(1100, now=1000))
 
     def test_rejects_corrupt_documents(self):
         for name in ('broken.pdf', 'broken.docx'):

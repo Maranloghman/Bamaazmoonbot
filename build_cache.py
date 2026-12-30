@@ -365,8 +365,8 @@ def extract_book_data(pdf_path, titles_list=None):
             for page_index in hits[:3]:
                 print(f"   [VERIFY 3:farsi] page {page_index + 1} raw_length: {len(raw[page_index])}")
                 print(f"   [VERIFY 3:farsi] page {page_index + 1} raw_repr: {raw[page_index]!r}")
-                for neighbor in range(max(0, page_index - 1), min(len(raw), page_index + 3)):
-                    print(f"   [VERIFY 3:farsi] nearby page {neighbor + 1} length={len(raw[neighbor])} text={clean_line(raw[neighbor])[:1200]}")
+                for neighbor in range(max(0, page_index - 1), min(len(raw), page_index + 15)):
+                    print(f"   [VERIFY 3:farsi] nearby page {neighbor + 1} length={len(raw[neighbor])} text={clean_line(raw[neighbor])[:1800]}")
             print("   [VERIFY 3:farsi] built chapters:", json.dumps(
                 [{"title": c["title"], "length": len(c["text"]), "start": clean_line(c["text"])[:180]}
                  for c in build_chapters_from_pages(raw, meta)], ensure_ascii=False

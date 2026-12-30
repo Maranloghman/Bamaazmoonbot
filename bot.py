@@ -12,7 +12,7 @@ from telegram.ext import ApplicationBuilder, CommandHandler, CallbackQueryHandle
 from game_engine import generate_game_package, create_game_html as create_adventure_game_html
 from teacher_tools import generate_teacher_material, create_teacher_material_html
 from assessment_tools import generate_descriptive_assessment, create_assessment_html
-from question_validation import is_supported_question_type
+from question_validation import is_supported_question_type, has_distinct_options, is_answer_index, is_true_false_answer
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
@@ -475,14 +475,14 @@ def normalize_question_item(q):
         for o in opts:
             o = re.sub(r"^\s*(?:[الفبجد]\s*[\)\-\.])\s*", "", str(o).strip())
             cleaned.append(normalize_math_text(o))
-        if any(not c for c in cleaned) or not isinstance(ans, int) or not (0 <= ans < 4): return None
+        if not has_distinct_options(cleaned) or not is_answer_index(ans, 4): return None
         return {"type": "mcq", "q": qtext, "options": cleaned, "answer": ans, "explain": explain}
     if qtype == "tf":
         if isinstance(ans, str):
             a_low = to_ascii_digits(ans.strip()).lower()
             if a_low in ("true", "درست", "صحیح", "1", "بله"): ans = 0
             elif a_low in ("false", "غلط", "نادرست", "0", "خیر"): ans = 1
-        if ans not in (0, 1): return None
+        if not is_true_false_answer(ans): return None
         return {"type": "tf", "q": qtext, "options": ["صحیح", "غلط"], "answer": ans, "explain": explain}
     if ans is None: return None
     ans_txt = normalize_math_text(str(ans).strip())

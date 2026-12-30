@@ -2,6 +2,7 @@ import unittest
 
 from question_validation import (
     has_distinct_options,
+    is_clear_question_text,
     is_answer_index,
     is_supported_question_type,
     is_true_false_answer,
@@ -29,11 +30,22 @@ class QuestionValidationTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertFalse(is_answer_index(value, 4))
 
+    def test_question_text_must_be_meaningful_and_bounded(self):
+        self.assertTrue(is_clear_question_text("حاصل ۲ + ۲ چند است؟"))
+        self.assertFalse(is_clear_question_text(""))
+        self.assertFalse(is_clear_question_text("؟؟؟"))
+        self.assertFalse(is_clear_question_text("الف"))
+        self.assertFalse(is_clear_question_text("س" * 1001))
+        self.assertFalse(is_clear_question_text(None))
+
     def test_multiple_choice_options_must_be_distinct_and_nonempty(self):
         self.assertTrue(has_distinct_options(["الف", "ب", "ج", "د"]))
         self.assertFalse(has_distinct_options(["الف", "ب", "ب ", "د"]))
         self.assertFalse(has_distinct_options(["الف", "", "ج", "د"]))
         self.assertFalse(has_distinct_options(["الف", "ب", "ج"]))
+        self.assertFalse(has_distinct_options(["الف", "ب", None, "د"]))
+        self.assertFalse(has_distinct_options(["الف", "ب", {}, "د"]))
+        self.assertFalse(has_distinct_options(["الف", "ب", True, "د"]))
 
     def test_mixed_question_quotas_are_balanced(self):
         self.assertEqual(question_type_quotas(8), {

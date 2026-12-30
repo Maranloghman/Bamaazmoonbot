@@ -37,19 +37,28 @@ GRADE_NAMES = {
     4: "پایه چهارم دبستان", 5: "پایه پنجم دبستان", 6: "پایه ششم دبستان",
 }
 GRADE_SUBJECTS = {
-    1: ["math", "farsi"],
-    2: ["math", "farsi"],
-    3: ["math", "farsi", "science", "social"],
-    4: ["math", "farsi", "science", "social"],
-    5: ["math", "farsi", "science", "social"],
-    6: ["math", "farsi", "science", "social"],
+    1: ["math", "farsi", "iq"],
+    2: ["math", "farsi", "iq"],
+    3: ["math", "farsi", "science", "social", "iq"],
+    4: ["math", "farsi", "science", "social", "iq"],
+    5: ["math", "farsi", "science", "social", "iq"],
+    6: ["math", "farsi", "science", "social", "iq"],
 }
 SUBJECTS = {
     "math": {"label": "ریاضی"},
     "farsi": {"label": "فارسی"},
     "science": {"label": "علوم"},
     "social": {"label": "تعلیمات اجتماعی"},
+    "iq": {"label": "هوش و استعداد تحلیلی"},
 }
+IQ_TOPICS = {
+    "patterns": {"title": "الگوهای عددی و تصویری", "text": "تمرین‌های تشخیص قاعده و ادامه الگوهای عددی، شکلی و ترتیبی. از ساده به دشوار پیش برو و از محتوای متناسب با پایه استفاده کن."},
+    "logic": {"title": "منطق و استدلال", "text": "تمرین‌های استدلال منطقی، رابطه‌یابی، نتیجه‌گیری از چند گزاره و حل مسئله‌های کوتاه متناسب با پایه."},
+    "spatial": {"title": "تجسم فضایی", "text": "تمرین‌های تجسم فضایی، جهت‌یابی، چرخش ذهنی شکل‌ها، تشخیص قطعه‌ی گمشده و رابطه‌ی میان شکل‌ها متناسب با پایه."},
+    "verbal": {"title": "هوش کلامی و رابطه واژه‌ها", "text": "تمرین‌های رابطه‌ی واژه‌ها، طبقه‌بندی معنایی، شباهت و تفاوت، واژه‌ی نامرتبط و استدلال کلامی متناسب با پایه."},
+    "attention": {"title": "دقت و تمرکز", "text": "تمرین‌های توجه انتخابی، یافتن تفاوت‌ها، تشخیص جزئیات، جست‌وجوی دیداری و تمرکز متناسب با پایه."},
+}
+
 DIFF_LABELS = {"e": "آسان", "m": "متوسط", "h": "دشوار"}
 DIFF_DESC = {"e": "سوالات پایه و مستقیم", "m": "سوالات چندمرحله‌ای و کاربردی", "h": "سوالات چالشی و ترکیبی"}
 QTYPE_LABELS = {
@@ -337,6 +346,12 @@ def get_book_data(book_id):
     return {"chapters": data.get("chapters", []), "pages": data.get("pages", [])}
 
 def get_ref_content(subj_key, grade, ref):
+    if subj_key == "iq" and ref.startswith("iq:"):
+        topic_key = ref.split(":", 1)[1]
+        topic = IQ_TOPICS.get(topic_key)
+        if not topic:
+            raise Exception("حوزه هوش معتبر نیست.")
+        return {"title": topic["title"], "text": topic["text"]}
     book_id = find_book_id(grade, subj_key)
     if not book_id: raise Exception("کتاب در کش پیدا نشد.")
     data = get_book_data(book_id)
@@ -1167,6 +1182,18 @@ async def on_subject(update, ctx):
     q = update.callback_query; await q.answer()
     _, subj_key, grade_str = q.data.split(":")
     grade = int(grade_str); subj_label = SUBJECTS[subj_key]["label"]
+    if subj_key == "iq":
+        topics = [
+            ("patterns", "🔢 الگوهای عددی و تصویری"),
+            ("logic", "🧠 منطق و استدلال"),
+            ("spatial", "🧩 تجسم فضایی"),
+            ("verbal", "🔤 هوش کلامی"),
+            ("attention", "👀 دقت و تمرکز"),
+        ]
+        kb = [[InlineKeyboardButton(label, callback_data=f"iqtopic:{grade}:{key}")] for key, label in topics]
+        kb.append([InlineKeyboardButton("🔙 بازگشت", callback_data=f"grade:{grade}")])
+        await q.edit_message_text(f"🧠 حوزه هوش {GRADE_NAMES[grade]} را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb))
+        return
     await q.edit_message_text(f"در حال آماده‌سازی {subj_label} {GRADE_NAMES[grade]}... ⏳")
     book_id = await asyncio.to_thread(find_book_id, grade, subj_key)
     if not book_id:
@@ -1179,6 +1206,18 @@ async def on_subject(update, ctx):
         kb.append([InlineKeyboardButton("📚 آزمون از چند فصل", callback_data=f"mcstart:{subj_key}:{grade}")])
     kb.append([InlineKeyboardButton("🔙 بازگشت", callback_data=f"grade:{grade}")])
     await q.edit_message_text(f"کتاب {subj_label} {GRADE_NAMES[grade]}\nفصل را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb))
+async def on_iq_topic(update, ctx):
+    q = update.callback_query
+    await q.answer()
+    _, grade_str, topic_key = q.data.split(":")
+    grade = int(grade_str)
+    if topic_key not in IQ_TOPICS:
+        await q.edit_message_text("حوزه انتخاب‌شده معتبر نیست.")
+        return
+    ref = f"iq:{topic_key}"
+    kb = build_mode_keyboard("iq", grade, ref, back_cb=f"subj:iq:{grade}", section=ctx.user_data.get("section"))
+    await q.edit_message_text(f"🧠 {IQ_TOPICS[topic_key]['title']}\nچه فعالیتی می‌خواهید آماده شود؟", reply_markup=kb)
+
 async def on_chapter(update, ctx):
     q = update.callback_query
     await q.answer()
@@ -1436,7 +1475,7 @@ async def send_summary_by_ref(update, ctx, grade, subj_key, ref):
 # Page specific
 async def on_pgstart(update, ctx):
     q = update.callback_query; await q.answer()
-    grade = int(q.data.split(":")[1]); subs = GRADE_SUBJECTS.get(grade, ["math","farsi","science"])
+    grade = int(q.data.split(":")[1]); subs = [s for s in GRADE_SUBJECTS.get(grade, ["math","farsi","science"]) if s != "iq"]
     kb = [[InlineKeyboardButton(SUBJECTS[s]["label"], callback_data=f"pgsubj:{s}:{grade}")] for s in subs]
     await q.edit_message_text(f"{GRADE_NAMES[grade]} انتخاب شد.\nدرس را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb))
 
@@ -1683,6 +1722,7 @@ def main():
     app.add_handler(CallbackQueryHandler(on_home, pattern=r"^home$"))
     app.add_handler(CallbackQueryHandler(on_grade, pattern=r"^grade:"))
     app.add_handler(CallbackQueryHandler(on_subject, pattern=r"^subj:"))
+    app.add_handler(CallbackQueryHandler(on_iq_topic, pattern=r"^iqtopic:"))
     app.add_handler(CallbackQueryHandler(on_chapter, pattern=r"^ch:"))
     app.add_handler(CallbackQueryHandler(show_mode_keyboard_again, pattern=r"^mback:"))
     app.add_handler(CallbackQueryHandler(on_mode_choice, pattern=r"^mode:"))

@@ -54,6 +54,7 @@ class GameEngineTests(unittest.TestCase):
             html = output.read_text(encoding="utf-8")
         self.assertIn("function drawMatch", html)
         self.assertIn("function drawOrder", html)
+        self.assertIn("پاک کردن ترتیب و تلاش دوباره", html)
         self.assertIn("function drawClassify", html)
         self.assertIn("function drawPuzzle", html)
         self.assertIn("ماجراجویی دانایی", html)

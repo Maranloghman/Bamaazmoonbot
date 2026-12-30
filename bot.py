@@ -449,73 +449,219 @@ def normalize_question_item(q):
     if not ans_txt: return None
     return {"type": qtype, "q": qtext, "options": [], "answer": ans_txt, "explain": explain}
 
+def _question_identity(q):
+    """Stable identity used to reject repeated questions across generation attempts."""
+    value = normalize_math_text(str(q.get("q", ""))).strip().lower()
+    value = re.sub(r"\s+", " ", value)
+    value = re.sub(r"[؟?!.,،؛:؛]+$", "", value)
+    return value
+
+def _difficulty_rubric(difficulty):
+    key = str(difficulty or "m").lower()
+    if key in ("e", "easy", "آسان"):
+        return ("آسان", "هر سوال فقط یک مهارت یا مفهوم پایه را بسنجد؛ مستقیم و روشن باشد؛ "
+                "با یک مرحله حل شود؛ از دام‌های گمراه‌کننده و محاسبات سنگین استفاده نشود.")
+    if key in ("h", "hard", "دشوار"):
+        return ("دشوار", "نیازمند تحلیل، استدلال یا دست‌کم دو مرحله مرتبط باشد؛ "
+                "می‌تواند دو مفهوم آموخته‌شده همین مبحث را ترکیب کند؛ اما خارج از محتوای منبع، "
+                "وابسته به اطلاعات ناگفته یا دارای ابهام نباشد.")
+    return ("متوسط", "کاربرد مفهوم در موقعیتی تازه یا حل در حداکثر دو مرحله را بسنجد؛ "
+            "به استدلال کوتاه نیاز داشته باشد؛ نه صرفاً حفظی و نه فراتر از سطح کتاب باشد.")
+
 def generate_questions_mixed(grade, book_title, title, text, n, difficulty, qtype_mode):
-    snippet = text[:5000]; diff_label = DIFF_LABELS.get(difficulty, "متوسط"); diff_desc = DIFF_DESC.get(difficulty, "")
-    if qtype_mode == "mcq": types_inst = "همه سوال‌ها چهارگزینه‌ای (type=\"mcq\") باشند."
-    elif qtype_mode == "tf": types_inst = "همه سوال‌ها صحیح/غلط (type=\"tf\") باشند."
-    elif qtype_mode == "blank": types_inst = "همه سوال‌ها جای خالی (type=\"blank\") باشند و جای خالی با «.......»."
-    elif qtype_mode == "short": types_inst = "همه سوال‌ها پاسخ کوتاه (type=\"short\") باشند."
-    else: types_inst = "سوالات ترکیبی از همه انواع (۴۰٪ mcq، ۲۰٪ tf، ۲۰٪ blank، ۲۰٪ short)."
-    prompt = f"""تو یک معلم {GRADE_NAMES.get(grade, str(grade))} هستی.
-از کتاب «{book_title}» و بخش «{title}» دقیقاً {n} سوال بساز.
-سطح دشواری: {diff_label} ({diff_desc}).
-{types_inst}
-قواعد: متناسب با پایه، اصطلاحات درست کتاب، اعداد مخلوط با فاصله (2 1/3)، کسرها a/b.
-خروجی فقط JSON معتبر با کلید "questions":
-{{"questions":[{{"type":"mcq","q":"...","options":["...","...","...","..."],"answer":0,"explain":"..."}}, ...]}}
-انواع: mcq, tf, blank, short.
-متن:
+    try:
+        requested = int(n)
+    except (TypeError, ValueError):
+        raise ValueError("تعداد سوال درخواستی معتبر نیست.")
+    if requested < 1 or requested > 50:
+        raise ValueError("تعداد سوال باید بین ۱ تا ۵۰ باشد.")
+
+    snippet = str(text or "")[:7000]
+    diff_label, diff_rubric = _difficulty_rubric(difficulty)
+    diff_display = DIFF_LABELS.get(difficulty, diff_label)
+    type_labels = {
+        "mcq": 'فقط چهارگزینه‌ای با type="mcq"؛ دقیقاً چهار گزینه و answer عددی ۰ تا ۳.',
+        "tf": 'فقط صحیح/غلط با type="tf"؛ answer برابر ۰ برای صحیح و ۱ برای غلط.',
+        "blank": 'فقط جای‌خالی با type="blank"؛ جای خالی در صورت نیاز با «.......» مشخص شود و answer پاسخ مورد انتظار باشد.',
+        "short": 'فقط پاسخ‌کوتاه با type="short"؛ answer پاسخ کوتاه و دقیق باشد.',
+        "mix": "ترکیبی متوازن از mcq، tf، blank و short؛ تا حد امکان از هر چهار نوع استفاده کن."
+    }
+    if qtype_mode not in type_labels:
+        qtype_mode = "mix"
+
+    collected = []
+    seen = set()
+    last_error = None
+    max_attempts = 5
+
+    for attempt in range(max_attempts):
+        remaining = requested - len(collected)
+        if remaining <= 0:
+            break
+        previous = [item["q"] for item in collected]
+        previous_text = "\n".join(f"- {item}" for item in previous) if previous else "هنوز سوالی تولید نشده است."
+        prompt = f"""نقش تو: طراح حرفه‌ای سوالات آموزشی و ارزشیابی برای دانش‌آموزان {GRADE_NAMES.get(grade, str(grade))}.
+منبع: کتاب «{book_title}»، مبحث «{title}».
+از متن منبع فقط سوال‌های مرتبط و قابل پاسخ بساز.
+تعداد موردنیاز در این نوبت: دقیقاً {remaining} سوال جدید.
+سطح انتخاب‌شده توسط کاربر: {diff_display}.
+معیار الزامی سطح دشواری: {diff_rubric}
+نوع سوال: {type_labels[qtype_mode]}
+
+کنترل کیفیت الزامی:
+- سطح واژگان، طول صورت سوال، دانش پیش‌نیاز و پیچیدگی محاسبه دقیقاً متناسب با پایه تحصیلی باشد.
+- دشواری واقعی سوال با سطح انتخاب‌شده منطبق باشد؛ فقط برچسب دشوار/آسان کافی نیست.
+- سوال‌ها از بخش‌های مختلف متن و مهارت‌های متفاوت مبحث انتخاب شوند؛ یک مفهوم را با تغییر عدد چندبار تکرار نکن.
+- صورت سوال روشن، مستقل، بدون چندبرداشتی و دارای داده کافی باشد.
+- پاسخ صحیح را با دقت بررسی کن؛ در تستی فقط یک گزینه صحیح و سه گزینه انحرافی معقول و هم‌سطح قرار بده.
+- سوال خارج از متن یا نیازمند دانسته‌ای که در پایه تدریس نشده نساز.
+- سوال‌های زیر قبلاً تولید شده‌اند؛ هیچ‌کدام را تکرار یا با تغییر جزئی عبارت بازنویسی نکن:
+{previous_text}
+
+خروجی فقط JSON معتبر و بدون توضیح اضافه، با ساختار:
+{{"questions":[{{"type":"mcq","q":"متن سوال","options":["گزینه ۱","گزینه ۲","گزینه ۳","گزینه ۴"],"answer":0,"explain":"دلیل کوتاه پاسخ"}}]}}
+برای tf از options لازم نیست و answer باید ۰ یا ۱ باشد. برای blank و short مقدار answer متنی باشد.
+متن منبع:
 {snippet}
 """
-    last_err = None
-    for attempt in range(2):
-        raw = call_ai(prompt, json_mode=True)
         try:
+            raw = call_ai(prompt, json_mode=True)
             data = parse_json_safe(raw)
-            if isinstance(data, dict): data = data.get("questions") or data.get("items") or []
-            if not isinstance(data, list): raise ValueError("لیست سوال‌ها پیدا نشد")
-            valid = [nq for q in data for nq in [normalize_question_item(q)] if nq]
-            if valid: return valid[:n]
-        except Exception as e: last_err = e; print("Mixed question JSON error:", e)
-    if last_err: raise last_err
-    return []
+            if isinstance(data, dict):
+                data = data.get("questions") or data.get("items") or []
+            if not isinstance(data, list):
+                raise ValueError("ساختار فهرست سوال‌ها معتبر نیست.")
+
+            added = 0
+            for item in data:
+                if not isinstance(item, dict):
+                    continue
+                raw_type = str(item.get("type", "mcq")).strip().lower()
+                if qtype_mode != "mix" and raw_type != qtype_mode:
+                    continue
+                normalized = normalize_question_item(item)
+                if not normalized:
+                    continue
+                identity = _question_identity(normalized)
+                if not identity or identity in seen:
+                    continue
+                seen.add(identity)
+                collected.append(normalized)
+                added += 1
+                if len(collected) >= requested:
+                    break
+            if added == 0:
+                last_error = ValueError("مدل در این تلاش سوال معتبر و غیرتکراری تولید نکرد.")
+        except Exception as exc:
+            last_error = exc
+            print("Mixed question generation attempt", attempt + 1, "failed:", str(exc)[:200])
+
+    if len(collected) != requested:
+        detail = f" پس از {max_attempts} تلاش، {len(collected)} سوال معتبر از {requested} سوال تولید شد."
+        if last_error:
+            detail += f" علت آخر: {str(last_error)[:160]}"
+        raise ValueError("تعداد سوال معتبر کامل نشد." + detail)
+    return collected
+
+def _worksheet_exercise_identity(item):
+    try:
+        normalized = json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    except Exception:
+        normalized = str(item)
+    normalized = normalize_math_text(normalized).strip().lower()
+    return re.sub(r"\s+", " ", normalized)
 
 def generate_worksheet_data(grade, book_title, title, text, n, difficulty):
-    snippet = text[:5000]; diff_label = DIFF_LABELS.get(difficulty, "متوسط")
-    prompt = f"""تو یک معلم {GRADE_NAMES.get(grade, str(grade))} هستی.
-برای کتاب «{book_title}» و بخش «{title}» یک کاربرگ تمرین در سطح {diff_label} با {n} تمرین متنوع بساز.
-خروجی فقط JSON معتبر:
-{{
- "guide": "راهنمای کوتاه ۲-۳ جمله‌ای",
- "examples": [{{"q":"مثال حل‌شده","a":"جواب"}}],
- "exercises": [
-   {{"type":"blank","q":"..."}},
-   {{"type":"compute","q":"..."}},
-   {{"type":"problem","q":"..."}},
-   {{"type":"match","left":["..."],"right":["..."]}},
-   {{"type":"order","items":["..."],"q":"..."}},
-   {{"type":"draw","q":"..."}},
-   {{"type":"truefalse","q":"..."}}
- ]
-}}
-قواعد: متناسب با پایه، ریاضی با نمادهای استاندارد (کسر a/b، عدد مخلوط با فاصله). حداقل ۲ نوع مختلف تمرین.
-متن:
+    try:
+        requested = int(n)
+    except (TypeError, ValueError):
+        raise ValueError("تعداد تمرین درخواستی معتبر نیست.")
+    if requested < 1 or requested > 30:
+        raise ValueError("تعداد تمرین باید بین ۱ تا ۳۰ باشد.")
+
+    snippet = str(text or "")[:7000]
+    diff_label, diff_rubric = _difficulty_rubric(difficulty)
+    collected = []
+    seen = set()
+    guide = ""
+    examples = []
+    last_error = None
+    max_attempts = 4
+
+    for attempt in range(max_attempts):
+        remaining = requested - len(collected)
+        if remaining <= 0:
+            break
+        previous = "\n".join(
+            "- " + _worksheet_exercise_identity(item)[:350] for item in collected
+        ) if collected else "هنوز تمرینی تولید نشده است."
+        prompt = f"""تو آموزگار و طراح کاربرگ برای دانش‌آموزان {GRADE_NAMES.get(grade, str(grade))} هستی.
+برای کتاب «{book_title}» و مبحث «{title}» دقیقاً {remaining} تمرین جدید تولید کن.
+سطح درخواستی: {diff_label}.
+معیار دشواری: {diff_rubric}
+تمرین‌ها باید متنوع، قابل اجرا، دقیق و متناسب با سن و پایه باشند.
+حداقل دو نوع متفاوت از blank، compute، problem، match، order، draw و truefalse استفاده کن.
+پاسخ یا دستور تمرین باید روشن باشد؛ داده ناقص، پاسخ چندپهلو یا محتوای خارج از مبحث نساز.
+تمرین‌های قبلی را تکرار نکن و با تغییر اعداد یا عبارت، همان تمرین را دوباره ارائه نده:
+{previous}
+
+خروجی فقط JSON معتبر با کلیدهای guide، examples و exercises.
+نمونه ساختار:
+{{"guide":"راهنمای کوتاه","examples":[{{"q":"نمونه حل‌شده","a":"پاسخ"}}],"exercises":[{{"type":"blank","q":"...","answer":"..."}},{{"type":"compute","q":"...","answer":"..."}},{{"type":"problem","q":"...","answer":"..."}},{{"type":"match","left":["..."],"right":["..."]}},{{"type":"order","items":["..."],"q":"..."}},{{"type":"draw","q":"..."}},{{"type":"truefalse","q":"...","answer":true}}]}}
+برای ریاضی از نمادهای استاندارد، کسر a/b و عدد مخلوط با فاصله استفاده کن.
+متن منبع:
 {snippet}
 """
-    raw = call_ai(prompt, json_mode=True)
-    try:
-        data = parse_json_safe(raw)
-        if not isinstance(data, dict): raise ValueError("ساختار کاربرگ نامعتبر")
-        ex = data.get("exercises", [])
-        if not isinstance(ex, list): ex = []
-        return {
-            "guide": normalize_math_text(str(data.get("guide", "")).strip()),
-            "examples": [{"q": normalize_math_text(str(x.get("q",""))), "a": normalize_math_text(str(x.get("a","")))} for x in data.get("examples", []) if isinstance(x, dict)],
-            "exercises": ex[:n] if n else ex,
-        }
-    except Exception as e:
-        print("Worksheet JSON error:", e)
-        return {"guide": "", "examples": [], "exercises": []}
+        try:
+            raw = call_ai(prompt, json_mode=True)
+            data = parse_json_safe(raw)
+            if not isinstance(data, dict):
+                raise ValueError("ساختار کاربرگ نامعتبر است.")
+            if not guide:
+                guide = normalize_math_text(str(data.get("guide", "")).strip())
+            if not examples and isinstance(data.get("examples"), list):
+                examples = [
+                    {"q": normalize_math_text(str(x.get("q", "")).strip()),
+                     "a": normalize_math_text(str(x.get("a", "")).strip())}
+                    for x in data.get("examples", [])
+                    if isinstance(x, dict) and str(x.get("q", "")).strip()
+                ][:4]
+            exercises = data.get("exercises", [])
+            if not isinstance(exercises, list):
+                raise ValueError("فهرست تمرین‌ها معتبر نیست.")
+            added = 0
+            for item in exercises:
+                if not isinstance(item, dict):
+                    continue
+                kind = str(item.get("type", "")).strip().lower()
+                if kind not in ("blank", "compute", "problem", "match", "order", "draw", "truefalse"):
+                    continue
+                has_content = bool(str(item.get("q", "")).strip()) or (
+                    kind == "match" and isinstance(item.get("left"), list) and isinstance(item.get("right"), list)
+                ) or (kind == "order" and isinstance(item.get("items"), list))
+                if not has_content:
+                    continue
+                identity = _worksheet_exercise_identity(item)
+                if not identity or identity in seen:
+                    continue
+                seen.add(identity)
+                collected.append(item)
+                added += 1
+                if len(collected) >= requested:
+                    break
+            if added == 0:
+                last_error = ValueError("تمرین معتبر و غیرتکراری دریافت نشد.")
+        except Exception as exc:
+            last_error = exc
+            print("Worksheet generation attempt", attempt + 1, "failed:", str(exc)[:200])
+
+    if len(collected) != requested:
+        detail = f" پس از {max_attempts} تلاش، {len(collected)} تمرین معتبر از {requested} تمرین تولید شد."
+        if last_error:
+            detail += f" علت آخر: {str(last_error)[:160]}"
+        raise ValueError("تعداد تمرین معتبر کامل نشد." + detail)
+
+    return {"guide": guide, "examples": examples, "exercises": collected}
 
 def generate_summary_data(grade, book_title, title, text):
     snippet = text[:4500]

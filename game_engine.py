@@ -12,8 +12,21 @@ def _clean(value, limit=500):
     return str(value or "").strip()[:limit]
 
 
+def _grade_guidance(grade):
+    label = _clean(grade, 80)
+    if "اول" in label or "دوم" in label:
+        return "پایه اول و دوم: واژه‌های ساده، جمله‌های کوتاه، فعالیت‌های عینی و بازی‌های دست‌ورزی؛ از انتزاع پرهیز کن."
+    if "سوم" in label or "چهارم" in label:
+        return "پایه سوم و چهارم: توضیح مرحله‌ای، مثال‌های روزمره و دسته‌بندی یا مرتب‌سازی قابل مشاهده."
+    if "پنجم" in label or "ششم" in label:
+        return "پایه پنجم و ششم: استدلال و مسئله‌های چندمرحله‌ای متناسب با کتاب، بدون ورود به مطالب متوسطه."
+    return "زبان و پیچیدگی فعالیت را با پایه اعلام‌شده هماهنگ کن و از مطالب دوره متوسطه پرهیز کن."
+
+
 def generate_game_package(grade, subject, chapter, source_text, call_ai, parse_json_safe):
     source = _clean(source_text, 6500)
+    if not source:
+        raise ValueError("متن منبع آموزشی بازی خالی است.")
     prompt = f"""تو طراح بازی آموزشی حرفه‌ای برای دانش‌آموزان {grade} هستی.
 درس: {subject}
 مبحث: {chapter}
@@ -86,13 +99,18 @@ def generate_game_package(grade, subject, chapter, source_text, call_ai, parse_j
                              for p in pairs if isinstance(p, dict)]
             if len(item["pairs"]) != len(pairs) or any(not p["left"] or not p["right"] for p in item["pairs"]):
                 raise ValueError("جفت‌های مرحله وصل‌کردنی ناقص‌اند.")
+            if (len({p["left"] for p in item["pairs"]}) != len(item["pairs"])
+                    or len({p["right"] for p in item["pairs"]}) != len(item["pairs"])):
+                raise ValueError("عبارت‌های هر ستون در مرحله وصل‌کردنی باید یکتا باشند.")
         elif kind == "order":
             items, answer = mission.get("items"), mission.get("answer")
             if not isinstance(items, list) or not isinstance(answer, list) or not 4 <= len(items) <= 6 or len(items) != len(answer):
                 raise ValueError("مرحله مرتب‌سازی ساختار درستی ندارد.")
             item["items"] = [_clean(x, 100) for x in items]
             item["answer"] = [_clean(x, 100) for x in answer]
-            if sorted(item["items"]) != sorted(item["answer"]) or len(set(item["items"])) != len(item["items"]):
+            if (any(not value for value in item["items"] + item["answer"])
+                    or sorted(item["items"]) != sorted(item["answer"])
+                    or len(set(item["items"])) != len(item["items"])):
                 raise ValueError("پاسخ مرحله مرتب‌سازی با آیتم‌ها سازگار نیست.")
         elif kind == "classify":
             cats = mission.get("categories")
@@ -108,6 +126,9 @@ def generate_game_package(grade, subject, chapter, source_text, call_ai, parse_j
                     raise ValueError("تعداد موارد هر دسته باید بین ۲ تا ۴ باشد.")
                 all_items.extend(vals)
                 item["categories"].append({"name": _clean(cat["name"], 70), "items": vals})
+            category_names = [category["name"] for category in item["categories"]]
+            if len(set(category_names)) != len(category_names):
+                raise ValueError("نام دسته‌های بازی باید یکتا باشد.")
             if len(set(all_items)) != len(all_items):
                 raise ValueError("موارد دسته‌بندی نباید تکراری باشند.")
         else:

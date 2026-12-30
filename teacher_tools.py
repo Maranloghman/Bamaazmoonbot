@@ -1,11 +1,64 @@
 # -*- coding: utf-8 -*-
 """Teacher-facing lesson plan and learning-content generation."""
 import html
-import json
+import re
 
 
 def _clean(value, limit=1200):
     return str(value or "").strip()[:limit]
+
+
+def _clean_list(value, limit=500, maximum=8):
+    """Normalize a model-generated list without accepting strings as iterables."""
+    if not isinstance(value, list):
+        return []
+    result = []
+    for item in value:
+        if not isinstance(item, (str, int, float)):
+            continue
+        cleaned = _clean(item, limit)
+        if cleaned:
+            result.append(cleaned)
+        if len(result) >= maximum:
+            break
+    return result
+
+
+def _grade_guidance(grade):
+    label = _clean(grade, 80)
+    normalized = label.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))
+    match = re.search(r"([1-6])", normalized)
+    number = int(match.group(1)) if match else 0
+    if not number:
+        grade_words = {
+            "اول": 1, "دوم": 2, "سوم": 3,
+            "چهارم": 4, "پنجم": 5, "ششم": 6,
+        }
+        number = next((value for word, value in grade_words.items() if word in label), 0)
+    if number in (1, 2):
+        return (
+            "دانش‌آموزان پایه اول و دوم: جمله‌های کوتاه، واژگان ساده، "
+            "مثال‌های عینی و فعالیت‌های کوتاه با مشاهده، بازی و دست‌ورزی؛ "
+            "از توضیح انتزاعی و تکلیف طولانی پرهیز کن."
+        )
+    if number in (3, 4):
+        return (
+            "دانش‌آموزان پایه سوم و چهارم: توضیح مرحله‌ای، مثال‌های روزمره، "
+            "گفت‌وگوی هدایت‌شده، تمرین کاربردی و فعالیت دونفره یا گروهی کوتاه."
+        )
+    if number in (5, 6):
+        return (
+            "دانش‌آموزان پایه پنجم و ششم: مسئله‌های چندمرحله‌ای متناسب با کتاب، "
+            "استدلال ساده، کاربرد آموخته‌ها، پژوهش کوتاه و فعالیت مشارکتی؛ "
+            "از مطالب دوره متوسطه استفاده نکن."
+        )
+    return "سطح زبانی و شناختی را با پایه اعلام‌شده هماهنگ نگه دار و از مطالب دوره متوسطه پرهیز کن."
+
+
+def _duration_minutes(value):
+    digits = str(value or "").translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+    match = re.search(r"\d{1,3}", digits)
+    return int(match.group()) if match else 0
 
 
 def generate_teacher_material(mode, grade, subject, chapter, source_text, call_ai, parse_json_safe):
@@ -14,33 +67,38 @@ def generate_teacher_material(mode, grade, subject, chapter, source_text, call_a
     source = _clean(source_text, 6500)
     if not source:
         raise ValueError("متن آموزشی این مبحث خالی است.")
+    grade_guidance = _grade_guidance(grade)
     if mode == "lesson":
-        task = """یک طرح درس کاربردی برای تدریس همین مبحث تولید کن. خروجی باید شامل این کلیدها باشد:
-"objectives" آرایه ۳ تا ۵ هدف قابل سنجش،
-"prerequisites" آرایه پیش‌نیازها،
-"engage" متن شروع جذاب ۲ تا ۴ دقیقه‌ای،
-"steps" آرایه ۳ تا ۶ گام تدریس مرحله‌ای و روشن،
-"activities" آرایه ۲ تا ۴ فعالیت کلاسی قابل اجرا،
-"assessment" آرایه ۳ تا ۵ پرسش یا روش ارزشیابی حین/پایان تدریس،
-"homework" متن تکلیف متناسب،
-"materials" آرایه وسایل لازم،
-"duration" زمان پیشنهادی به دقیقه.
+        task = """یک طرح درس کاربردی و قابل اجرای معلم تولید کن. خروجی باید شامل این کلیدها باشد:
+"objectives" آرایه دقیقاً ۳ تا ۵ هدف یادگیری قابل سنجش؛ هر هدف با فعل رفتاری روشن مانند توضیح می‌دهد، مقایسه می‌کند، حل می‌کند یا دسته‌بندی می‌کند،
+"prerequisites" آرایه پیش‌نیازهای ضروری و واقعاً لازم،
+"engage" شروع جذاب و قابل اجرای ۲ تا ۴ دقیقه‌ای با سؤال یا موقعیت ملموس،
+"steps" آرایه ۳ تا ۶ گام تدریس به ترتیب؛ برای هر گام اقدام معلم و فعالیت دانش‌آموز روشن باشد،
+"activities" آرایه ۲ تا ۴ فعالیت کلاسی مشخص با شیوه اجرا و مشارکت دانش‌آموز،
+"assessment" آرایه ۳ تا ۵ پرسش یا روش ارزشیابی که مستقیماً اهداف را بسنجد،
+"homework" تکلیف کوتاه، روشن و متناسب با زندگی روزمره دانش‌آموز،
+"materials" آرایه وسایل واقعاً لازم،
+"duration" زمان کل پیشنهادی به دقیقه، عددی بین ۱۰ تا ۱۲۰.
+از هدف‌های کلی و غیرقابل سنجش مانند «آشنایی با موضوع» پرهیز کن.
 """
     else:
-        task = """یک بسته محتوای آموزشی قابل استفاده توسط معلم تولید کن. خروجی باید شامل این کلیدها باشد:
-"explanation" توضیح روان و مرحله‌ای مفهوم برای معلم تا در کلاس به زبان ساده آموزش دهد،
-"key_points" آرایه ۴ تا ۶ نکته کلیدی،
-"examples" آرایه ۲ تا ۴ مثال حل‌شده یا نمونه روشن متناسب با درس،
-"activity" یک فعالیت کوتاه و جذاب کلاسی،
-"misconception" یک برداشت اشتباه رایج و روش اصلاح آن،
-"recap" جمع‌بندی کوتاه پایان آموزش.
+        task = """یک بسته محتوای آموزشی دقیق و قابل استفاده توسط معلم تولید کن. خروجی باید شامل این کلیدها باشد:
+"explanation" توضیح روان، درست و مرحله‌ای مفهوم برای معلم تا به زبان ساده آموزش دهد،
+"key_points" آرایه ۴ تا ۶ نکته کلیدی کوتاه و غیرتکراری،
+"examples" آرایه ۲ تا ۴ مثال روشن و حل‌شده یا نمونه کاربردی با پاسخ/توضیح لازم،
+"activity" یک فعالیت کلاسی جذاب با مراحل اجرای کوتاه،
+"misconception" یک برداشت اشتباه محتمل و راهکار روشن اصلاح آن،
+"recap" جمع‌بندی کوتاه همراه با پیام اصلی درس.
+مثال‌ها باید با متن منبع و سطح پایه سازگار باشند و نکته تازه‌ای خارج از منبع نسازند.
 """
     prompt = f"""نقش تو دستیار حرفه‌ای معلم دوره ابتدایی است.
 پایه: {grade}
 درس: {subject}
 مبحث: {chapter}
+راهنمای تناسب پایه: {grade_guidance}
 تمام محتوا باید با سن دانش‌آموزان، سطح پایه و متن منبع هماهنگ باشد.
-از افزودن واقعیت، اصطلاح یا پیش‌نیاز خارج از منبع خودداری کن.
+از افزودن واقعیت، اصطلاح، پاسخ یا پیش‌نیاز خارج از منبع خودداری کن.
+از تکرار یک ایده با عبارت‌های متفاوت خودداری کن.
 زبان فارسی طبیعی، دقیق، روشن و قابل اجرا در کلاس باشد.
 {task}
 فقط JSON معتبر برگردان؛ هیچ متن اضافه‌ای ننویس.
@@ -52,29 +110,36 @@ def generate_teacher_material(mode, grade, subject, chapter, source_text, call_a
     if not isinstance(data, dict):
         raise ValueError("ساختار محتوای تولیدشده معتبر نیست.")
     if mode == "lesson":
-        fields = ("objectives", "prerequisites", "steps", "activities", "assessment", "materials")
-        result = {key: [_clean(x, 500) for x in data.get(key, []) if _clean(x, 500)][:8]
-                  for key in fields if isinstance(data.get(key), list)}
-        for key in fields:
-            result.setdefault(key, [])
+        result = {
+            key: _clean_list(data.get(key), 500, 8)
+            for key in ("objectives", "prerequisites", "steps", "activities", "assessment", "materials")
+        }
         result.update({
             "engage": _clean(data.get("engage"), 1000),
             "homework": _clean(data.get("homework"), 1000),
             "duration": _clean(data.get("duration"), 80),
         })
-        if len(result["objectives"]) < 2 or len(result["steps"]) < 2 or not result["engage"] or not result["assessment"]:
-            raise ValueError("طرح درس ناقص است؛ اهداف، مراحل تدریس، شروع جذاب و ارزشیابی باید کامل باشند.")
+        if (len(result["objectives"]) < 3 or len(result["steps"]) < 3
+                or len(result["activities"]) < 2 or len(result["assessment"]) < 3
+                or not result["engage"] or not result["homework"]
+                or not result["materials"]):
+            raise ValueError("طرح درس ناقص است؛ حداقل ۳ هدف، ۳ گام، ۲ فعالیت و ۳ مورد ارزشیابی همراه با سایر بخش‌های ضروری لازم است.")
+        minutes = _duration_minutes(result["duration"])
+        if not 10 <= minutes <= 120:
+            raise ValueError("زمان طرح درس باید به‌صورت عددی بین ۱۰ تا ۱۲۰ دقیقه مشخص شود.")
     else:
         result = {
             "explanation": _clean(data.get("explanation"), 3500),
-            "key_points": [_clean(x, 500) for x in data.get("key_points", []) if _clean(x, 500)][:8],
-            "examples": [_clean(x, 700) for x in data.get("examples", []) if _clean(x, 700)][:5],
+            "key_points": _clean_list(data.get("key_points"), 500, 8),
+            "examples": _clean_list(data.get("examples"), 700, 5),
             "activity": _clean(data.get("activity"), 1000),
             "misconception": _clean(data.get("misconception"), 1000),
             "recap": _clean(data.get("recap"), 1000),
         }
-        if not result["explanation"] or len(result["key_points"]) < 2 or not result["activity"]:
-            raise ValueError("محتوای آموزشی ناقص است؛ توضیح، نکات کلیدی و فعالیت کلاسی لازم است.")
+        if (not result["explanation"] or len(result["key_points"]) < 4
+                or len(result["examples"]) < 2 or not result["activity"]
+                or not result["misconception"] or not result["recap"]):
+            raise ValueError("محتوای آموزشی ناقص است؛ توضیح، ۴ نکته کلیدی، ۲ مثال، فعالیت، رفع بدفهمی و جمع‌بندی لازم است.")
     return result
 
 

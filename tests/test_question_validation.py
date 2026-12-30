@@ -5,6 +5,8 @@ from question_validation import (
     is_answer_index,
     is_supported_question_type,
     is_true_false_answer,
+    question_type_quotas,
+    remaining_question_type_quotas,
 )
 
 
@@ -31,6 +33,30 @@ class QuestionValidationTests(unittest.TestCase):
         self.assertFalse(has_distinct_options(["الف", "ب", "ب ", "د"]))
         self.assertFalse(has_distinct_options(["الف", "", "ج", "د"]))
         self.assertFalse(has_distinct_options(["الف", "ب", "ج"]))
+
+    def test_mixed_question_quotas_are_balanced(self):
+        self.assertEqual(question_type_quotas(8), {
+            "mcq": 2, "tf": 2, "blank": 2, "short": 2
+        })
+        self.assertEqual(question_type_quotas(6), {
+            "mcq": 2, "tf": 2, "blank": 1, "short": 1
+        })
+        self.assertEqual(sum(question_type_quotas(7).values()), 7)
+
+    def test_mixed_question_quotas_reject_invalid_totals(self):
+        for value in (0, -1, True, "4", 2.5):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    question_type_quotas(value)
+
+    def test_remaining_question_quotas_never_go_below_zero(self):
+        targets = question_type_quotas(5)
+        remaining = remaining_question_type_quotas(
+            targets, {"mcq": 2, "tf": 1, "blank": 0, "short": 0}
+        )
+        self.assertEqual(remaining, {
+            "mcq": 0, "tf": 0, "blank": 1, "short": 1
+        })
 
     def test_true_false_answer_must_be_integer_zero_or_one(self):
         self.assertTrue(is_true_false_answer(0))

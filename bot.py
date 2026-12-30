@@ -12,7 +12,7 @@ from telegram.ext import ApplicationBuilder, CommandHandler, CallbackQueryHandle
 from game_engine import generate_game_package, create_game_html as create_adventure_game_html
 from teacher_tools import generate_teacher_material, create_teacher_material_html
 from assessment_tools import generate_descriptive_assessment, create_assessment_html
-from question_validation import is_supported_question_type, has_distinct_options, is_answer_index, is_true_false_answer
+from question_validation import (is_supported_question_type, has_distinct_options, is_answer_index, is_true_false_answer, question_type_quotas, remaining_question_type_quotas)
 from document_intake import extract_document_text, DocumentIntakeError
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
@@ -534,6 +534,8 @@ def generate_questions_mixed(grade, book_title, title, text, n, difficulty, qtyp
     seen = set()
     last_error = None
     max_attempts = 7
+    mixed_targets = question_type_quotas(requested) if qtype_mode == "mix" else {}
+    mixed_counts = {kind: 0 for kind in mixed_targets}
 
     for attempt in range(max_attempts):
         remaining = requested - len(collected)
@@ -542,6 +544,13 @@ def generate_questions_mixed(grade, book_title, title, text, n, difficulty, qtyp
         batch_size = min(remaining, 4)
         previous = [item["q"] for item in collected]
         previous_text = "\n".join(f"- {item}" for item in previous) if previous else "هنوز سوالی تولید نشده است."
+        remaining_types = remaining_question_type_quotas(mixed_targets, mixed_counts) if mixed_targets else {}
+        mix_instruction = (
+            "سهمیه باقی‌مانده نوع سؤال‌ها را دقیقاً رعایت کن: " +
+            "، ".join(f"{kind}={count}" for kind, count in remaining_types.items() if count > 0) +
+            ". از نوعی که سهمیه‌اش صفر است سؤال نساز."
+            if mixed_targets else ""
+        )
         prompt = f"""نقش تو: طراح حرفه‌ای سوالات آموزشی و ارزشیابی برای دانش‌آموزان {GRADE_NAMES.get(grade, str(grade))}.
 منبع: کتاب «{book_title}»، مبحث «{title}».
 از متن منبع فقط سوال‌های مرتبط و قابل پاسخ بساز.
@@ -549,6 +558,7 @@ def generate_questions_mixed(grade, book_title, title, text, n, difficulty, qtyp
 سطح انتخاب‌شده توسط کاربر: {diff_display}.
 معیار الزامی سطح دشواری: {diff_rubric}
 نوع سوال: {type_labels[qtype_mode]}
+{mix_instruction}
 
 کنترل کیفیت الزامی:
 - سطح واژگان، طول صورت سوال، دانش پیش‌نیاز و پیچیدگی محاسبه دقیقاً متناسب با پایه تحصیلی باشد.
@@ -581,6 +591,10 @@ def generate_questions_mixed(grade, book_title, title, text, n, difficulty, qtyp
                 raw_type = str(item.get("type", "mcq")).strip().lower()
                 if qtype_mode != "mix" and raw_type != qtype_mode:
                     continue
+                if qtype_mode == "mix" and (
+                    raw_type not in mixed_targets or mixed_counts.get(raw_type, 0) >= mixed_targets[raw_type]
+                ):
+                    continue
                 normalized = normalize_question_item(item)
                 if not normalized:
                     continue
@@ -589,6 +603,8 @@ def generate_questions_mixed(grade, book_title, title, text, n, difficulty, qtyp
                     continue
                 seen.add(identity)
                 collected.append(normalized)
+                if qtype_mode == "mix":
+                    mixed_counts[raw_type] += 1
                 added += 1
                 if len(collected) >= requested:
                     break

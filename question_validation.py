@@ -32,3 +32,22 @@ def has_distinct_options(options, expected_count=4):
 def is_true_false_answer(value):
     """Accept only integer 0 or 1, not booleans or lookalike values."""
     return type(value) is int and value in (0, 1)
+
+
+
+def question_type_quotas(total):
+    """Split a requested mixed set as evenly as possible across supported types."""
+    if type(total) is not int or total < 1:
+        raise ValueError("total must be a positive integer")
+    types = ("mcq", "tf", "blank", "short")
+    base, extra = divmod(total, len(types))
+    return {kind: base + (1 if index < extra else 0)
+            for index, kind in enumerate(types)}
+
+
+def remaining_question_type_quotas(targets, accepted):
+    """Return positive per-type deficits after already accepted questions."""
+    return {
+        kind: max(0, targets[kind] - accepted.get(kind, 0))
+        for kind in targets
+    }

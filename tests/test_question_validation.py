@@ -6,6 +6,7 @@ from question_validation import (
     is_supported_question_type,
     is_true_false_answer,
     question_type_quotas,
+    parse_requested_count,
     remaining_question_type_quotas,
 )
 
@@ -57,6 +58,17 @@ class QuestionValidationTests(unittest.TestCase):
         self.assertEqual(remaining, {
             "mcq": 0, "tf": 0, "blank": 1, "short": 1
         })
+
+    def test_requested_count_accepts_integers_and_persian_digits(self):
+        self.assertEqual(parse_requested_count(5, 50), 5)
+        self.assertEqual(parse_requested_count("۱۲", 50), 12)
+        self.assertEqual(parse_requested_count(" 7 ", 30, "تمرین"), 7)
+
+    def test_requested_count_rejects_invalid_or_fractional_values(self):
+        for value in (True, False, 2.5, "2.5", "abc", "", None, 0, -1, 51):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    parse_requested_count(value, 50)
 
     def test_true_false_answer_must_be_integer_zero_or_one(self):
         self.assertTrue(is_true_false_answer(0))

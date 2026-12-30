@@ -21,10 +21,10 @@ class DocumentIntakeError(ValueError):
 
 
 def _clean_text(value: str) -> str:
-    value = (value or '').replace('\\x00', '')
-    value = value.replace('\\r\\n', '\\n').replace('\\r', '\\n')
-    value = re.sub(r'[ \\t]+', ' ', value)
-    value = re.sub(r'\\n{3,}', '\\n\\n', value)
+    value = (value or '').replace('\x00', '')
+    value = value.replace('\r\n', '\n').replace('\r', '\n')
+    value = re.sub(r'[ \t]+', ' ', value)
+    value = re.sub(r'\n{3,}', '\n\n', value)
     return value.strip()
 
 
@@ -99,7 +99,7 @@ def extract_document_text(filename: str, content: bytes) -> dict:
 
                 for page_number in image_pages:
                     ocr_text = _ocr_pdf_page(document.load_page(page_number))
-                    chunks[page_number] = _clean_text(chunks[page_number] + '\\n' + ocr_text)
+                    chunks[page_number] = _clean_text(chunks[page_number] + '\n' + ocr_text)
                     ocr_pages += 1
 
         except DocumentIntakeError:
@@ -107,7 +107,7 @@ def extract_document_text(filename: str, content: bytes) -> dict:
         except Exception as exc:
             raise DocumentIntakeError('فایل PDF سالم و قابل‌خواندن نیست.') from exc
 
-        text = _clean_text('\\n\\n'.join(chunks))
+        text = _clean_text('\n\n'.join(chunks))
         fmt = 'pdf'
 
     elif suffix == '.docx':
@@ -119,7 +119,7 @@ def extract_document_text(filename: str, content: bytes) -> dict:
                     chunks.append(' | '.join(cell.text for cell in row.cells))
         except Exception as exc:
             raise DocumentIntakeError('فایل Word معتبر یا قابل‌خواندن نیست.') from exc
-        text = _clean_text('\\n'.join(chunks))
+        text = _clean_text('\n'.join(chunks))
         page_count = 1
         fmt = 'docx'
 

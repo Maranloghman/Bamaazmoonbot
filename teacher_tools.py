@@ -2,6 +2,7 @@
 """Teacher-facing lesson plan and learning-content generation."""
 import html
 import re
+import unicodedata
 
 
 def _clean(value, limit=1200):
@@ -61,25 +62,174 @@ def _duration_minutes(value):
     return int(match.group()) if match else 0
 
 
+
+_PERSIAN_STOPWORDS = {
+    "و", "در", "به", "از", "با", "برای", "که", "را", "این", "آن", "یک",
+    "های", "ها", "می", "شود", "است", "هست", "شد", "کرد", "کنند", "دارد",
+    "باید", "تا", "یا", "اگر", "اما", "هم", "بر", "روی", "پس", "هر", "تو", "چه", "کی", "ما", "ای", "دو", "سه",
+    "دانش", "آموز", "دانش‌آموز", "معلم", "کلاس", "درس", "متن", "فعالیت",
+    "بخش", "مرحله", "مورد", "خود", "آنها", "ایشان", "باشد", "بود",
+}
+
+
+def _normalized_match_text(value):
+    text = unicodedata.normalize("NFKC", str(value or ""))
+    text = text.replace("ي", "ی").replace("ك", "ک").replace("ۀ", "ه")
+    text = re.sub(r"[ًٌٍَُِّْـ]", "", text)
+    return re.sub(r"[^\w]+", " ", text, flags=re.UNICODE).strip()
+
+
+_PEDAGOGICAL_TOKENS = {
+    "معلم", "دانش", "آموز", "آموزان", "کلاس", "گروه", "گروهی", "فردی", "متن", "درس",
+    "بند", "جمله", "واژه", "کلمه", "عبارت", "مفهوم", "پیام", "اصلی", "هدف",
+    "یادگیری", "آموزشی", "فعالیت", "مرحله", "مراحل", "تمرین", "پرسش", "سوال",
+    "پاسخ", "ارزشیابی", "توضیح", "توصیف", "مقایسه", "دسته", "بندی", "بررسی",
+    "استخراج", "پیدا", "مشخص", "بیان", "بازگو", "انتخاب", "مرتب", "نام", "نامگذاری",
+    "خواندن", "خوانش", "نوشتن", "نوشتاری", "خواند", "میخواند", "نویسد", "بنویسد",
+    "گفتگو", "گفت", "گو", "بحث", "ارائه", "نمایش", "نقاشی", "بازی", "جدول",
+    "ستون", "کارت", "تصویر", "کاغذ", "مداد", "دفتر", "کتاب", "تخته", "ماژیک",
+    "وسایل", "ابزار", "تکلیف", "خانه", "کوتاه", "روشن", "دقیق", "درست", "نادرست",
+    "دلیل", "چرا", "چگونه", "چطور", "کدام", "نتیجه", "نکته", "تجربه", "نظر",
+    "فکر", "پیشنهاد", "مرتبط", "مربوط", "متناسب", "مشارکت", "عملکرد", "پاسخگو",
+    "کن", "کند", "کنند", "دهد", "شده", "خواهد", "بخواهد", "میخواهد", "میکند", "میدهند", "میدهد", "دهند", "دارد", "برد", "میبرد", "ثبت", "ببر", "هستند", "اشاره", "کسی", "بده", "درباره",
+    "میگوید", "میگو", "وگو", "توصیفشده", "پایانی", "پایان", "آغاز", "شروع", "بوها", "دیدنی", "دیدن", "شنیدن", "شنود", "بیند", "ببیند", "حس", "بوییدن", "عناصر", "مشاهده", "شناسایی", "پایان",
+}
+
+
+def _meaningful_tokens(value):
+    result = set()
+    suffixes = ("ترین", "های", "ها", "تر", "ات", "یی", "ی", "مان", "تان")
+    for token in _normalized_match_text(value).split():
+        if len(token) < 2:
+            continue
+        for suffix in suffixes:
+            if len(token) > len(suffix) + 2 and token.endswith(suffix):
+                token = token[:-len(suffix)]
+                break
+        if len(token) >= 2 and token not in _PERSIAN_STOPWORDS:
+            result.add(token)
+    return result
+
+
+def _validate_source_quote(quote, source, field_name):
+    normalized_quote = _normalized_match_text(quote)
+    normalized_source = _normalized_match_text(source)
+    if len(normalized_quote) < 12 or normalized_quote not in normalized_source:
+        raise ValueError(
+            f"تطبیق منبع نامعتبر است: عبارت مستندِ «{field_name}» عیناً در متن منبع پیدا نشد."
+        )
+    if len(_meaningful_tokens(quote)) < 2:
+        raise ValueError(f"عبارت مستندِ «{field_name}» برای اثبات ارتباط با متن کافی نیست.")
+
+
+def _validate_source_alignment(data, source):
+    alignment = data.get("source_alignment")
+    if not isinstance(alignment, dict):
+        raise ValueError("تحلیل محتوای متن منبع ارائه نشده است؛ طرح درس قابل تأیید نیست.")
+    core_message = _clean(alignment.get("core_message"), 700)
+    core_evidence = _clean(alignment.get("core_evidence"), 300)
+    if len(core_message) < 25:
+        raise ValueError("پیام اصلی درس به‌درستی استخراج نشده است.")
+    _validate_source_quote(core_evidence, source, "پیام اصلی درس")
+    if not _meaningful_tokens(core_message).intersection(_meaningful_tokens(core_evidence)):
+        raise ValueError("پیام اصلی درس با شاهد نقل‌شده از متن ارتباط روشنی ندارد.")
+
+    raw_concepts = alignment.get("concepts")
+    if not isinstance(raw_concepts, list) or not 3 <= len(raw_concepts) <= 6:
+        raise ValueError("باید دست‌کم سه مفهوم اصلی و متمایز از متن استخراج شود.")
+    concepts = {}
+    evidence_tokens = set()
+    for concept in raw_concepts:
+        if not isinstance(concept, dict):
+            raise ValueError("ساختار مفاهیم اصلی درس معتبر نیست.")
+        label = _clean(concept.get("label"), 100)
+        evidence = _clean(concept.get("evidence"), 300)
+        key = _normalized_match_text(label)
+        if not key or key in concepts:
+            raise ValueError("مفاهیم اصلی درس باید روشن و غیرتکراری باشند.")
+        _validate_source_quote(evidence, source, f"مفهوم {label}")
+        label_tokens = _meaningful_tokens(label)
+        quote_tokens = _meaningful_tokens(evidence)
+        if not label_tokens.intersection(quote_tokens):
+            raise ValueError(f"مفهوم «{label}» با شاهد نقل‌شده از متن ارتباط واژگانی ندارد.")
+        concepts[key] = {"label": label, "evidence": evidence, "tokens": quote_tokens}
+        evidence_tokens.update(quote_tokens)
+    if len(evidence_tokens) < 6:
+        raise ValueError("مفاهیم استخراج‌شده تنوع کافی ندارند و احتمالاً فقط عنوان درس را بازگو می‌کنند.")
+    concept_token_sets = [item["tokens"] for item in concepts.values()]
+    for index, tokens in enumerate(concept_token_sets):
+        other_tokens = set().union(*(concept_token_sets[:index] + concept_token_sets[index + 1:]))
+        if not tokens - other_tokens:
+            raise ValueError("مفاهیم اصلی درس از یکدیگر به اندازه کافی متمایز نیستند.")
+    return {
+        "core_message": core_message,
+        "core_evidence": core_evidence,
+        "concepts": concepts,
+    }
+
+
+def _grounded_items(items, field_name, source, concepts, minimum, maximum):
+    if not isinstance(items, list) or not minimum <= len(items) <= maximum:
+        raise ValueError(f"طرح درس ناقص است؛ تعداد موارد بخش «{field_name}» معتبر نیست.")
+    result = []
+    used_concepts = set()
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError(f"هر مورد در بخش «{field_name}» باید شاهد متنی داشته باشد.")
+        text = _clean(item.get("text"), 700)
+        evidence = _clean(item.get("evidence"), 300)
+        concept_label = _clean(item.get("concept"), 100)
+        concept_key = _normalized_match_text(concept_label)
+        concept = concepts.get(concept_key)
+        if not text or not concept:
+            raise ValueError(f"ارتباط یکی از موارد بخش «{field_name}» با مفاهیم درس مشخص نیست.")
+        _validate_source_quote(evidence, source, field_name)
+        evidence_tokens = _meaningful_tokens(evidence)
+        item_tokens = _meaningful_tokens(text)
+        concept_tokens = _meaningful_tokens(concept_label)
+        if (len(evidence_tokens.intersection(concept["tokens"])) < 1
+                or not item_tokens.intersection(evidence_tokens | concept_tokens)):
+            raise ValueError(f"یکی از موارد بخش «{field_name}» با شاهد متنی و مفهوم انتخاب‌شده هم‌خوان نیست.")
+        unsupported = item_tokens - _meaningful_tokens(source) - concept_tokens - _PEDAGOGICAL_TOKENS
+        if unsupported:
+            terms = "، ".join(sorted(unsupported)[:4])
+            raise ValueError(f"در بخش «{field_name}» واژه یا موضوع خارج از متن منبع دیده شد: {terms}")
+        result.append(text)
+        used_concepts.add(concept_key)
+    return result, used_concepts
+
 def generate_teacher_material(mode, grade, subject, chapter, source_text, call_ai, parse_json_safe):
     if mode not in ("lesson", "content"):
         raise ValueError("نوع محتوای آموزشی پشتیبانی نمی‌شود.")
     source = _clean(source_text, 6500)
-    if not source:
-        raise ValueError("متن آموزشی این مبحث خالی است.")
+    if len(source) < 120 or len(_meaningful_tokens(source)) < 12:
+        raise ValueError("متن منبع برای استخراج محتوای واقعی درس کافی نیست؛ عنوان درس به‌تنهایی مبنای طرح درس نیست.")
+    chapter_label = _clean(chapter, 160)
+    if not re.match(r"^صفحه\s*\d+", chapter_label):
+        title_tokens = _meaningful_tokens(chapter_label)
+        if title_tokens and not title_tokens.intersection(_meaningful_tokens(source)):
+            raise ValueError("متن منبع با عنوان مبحث انتخاب‌شده هم‌خوان نیست؛ از تولید طرح درس برای فصل اشتباه جلوگیری شد.")
     grade_guidance = _grade_guidance(grade)
     if mode == "lesson":
-        task = """یک طرح درس کاربردی و قابل اجرای معلم تولید کن. خروجی باید شامل این کلیدها باشد:
-"objectives" آرایه دقیقاً ۳ تا ۵ هدف یادگیری قابل سنجش؛ هر هدف با فعل رفتاری روشن مانند توضیح می‌دهد، مقایسه می‌کند، حل می‌کند یا دسته‌بندی می‌کند،
-"prerequisites" آرایه پیش‌نیازهای ضروری و واقعاً لازم،
-"engage" شروع جذاب و قابل اجرای ۲ تا ۴ دقیقه‌ای با سؤال یا موقعیت ملموس،
-"steps" آرایه ۳ تا ۶ گام تدریس به ترتیب؛ برای هر گام اقدام معلم و فعالیت دانش‌آموز روشن باشد،
-"activities" آرایه ۲ تا ۴ فعالیت کلاسی مشخص با شیوه اجرا و مشارکت دانش‌آموز،
-"assessment" آرایه ۳ تا ۵ پرسش یا روش ارزشیابی که مستقیماً اهداف را بسنجد،
-"homework" تکلیف کوتاه، روشن و متناسب با زندگی روزمره دانش‌آموز،
-"materials" آرایه وسایل واقعاً لازم،
-"duration" زمان کل پیشنهادی به دقیقه، عددی بین ۱۰ تا ۱۲۰.
-از هدف‌های کلی و غیرقابل سنجش مانند «آشنایی با موضوع» پرهیز کن.
+        task = """ابتدا متن منبع را کامل تحلیل کن؛ سپس فقط بر اساس همان متن طرح درس بساز. عنوان درس فقط شناسه است و هرگز برای حدس‌زدن موضوع، پیام یا فعالیت‌ها کافی نیست.
+خروجی باید دقیقاً این کلیدها را داشته باشد:
+"source_alignment": شیء شامل "core_message" پیام اصلی متن با زبان روشن، "core_evidence" یک عبارت عیناً کپی‌شده از متن که پیام را پشتیبانی کند، و "concepts" آرایه ۳ تا ۶ مفهوم واقعاً متمایز؛ هر مفهوم شیء با "label" و "evidence" که evidence عبارت عیناً کپی‌شده از متن باشد.
+"objectives": آرایه ۳ تا ۵ شیء؛ هر شیء دارای "text" هدف قابل سنجش، "concept" دقیقاً یکی از labelهای source_alignment.concepts و "evidence" عبارت عیناً کپی‌شده از متن.
+"prerequisites": آرایه پیش‌نیازهای واقعی و ضروری؛ اگر پیش‌نیاز خاصی لازم نیست، فقط خواندن متن و واژگان پایه را ذکر کن.
+"engage": شیء دارای "text"، "concept" و "evidence"؛ شروع جذاب باید مستقیماً به یکی از مفاهیم متن وصل باشد.
+"steps": آرایه ۳ تا ۶ شیء با "text"، "concept" و "evidence"؛ گام‌ها به ترتیب تدریس باشند و از خواندن/مشاهده متن به فهم، تحلیل و بیان یادگیری برسند.
+"activities": آرایه ۲ تا ۴ شیء با "text"، "concept" و "evidence"؛ فعالیت‌ها باید مفهوم درس را آموزش دهند، نه اینکه صرفاً از عنوان درس الهام گرفته باشند.
+"assessment": آرایه ۳ تا ۵ شیء با "text"، "concept" و "evidence"؛ پرسش‌ها و سنجش‌ها باید فهم همان متن و پیام آن را بسنجند.
+"homework": شیء دارای "text"، "concept" و "evidence"؛ تکلیف مستقیماً با یکی از اهداف و شواهد متن مرتبط باشد.
+"materials": فقط وسایل لازم برای همین فعالیت‌ها.
+"duration": زمان کل به دقیقه، عددی بین ۱۰ تا ۱۲۰.
+قواعد سخت‌گیرانه:
+۱) هیچ شخصیت، رویداد، شیء، گل، مکان، آزمایش، مقایسه یا اطلاعاتی را که در متن نیامده نساز.
+۲) هر evidence باید نقل‌قول پیوسته و عیناً برگرفته از متن منبع باشد؛ نقل‌قول ساختگی یا بازنویسی‌شده ممنوع است.
+۳) مفاهیم را از بخش‌های مختلف متن استخراج کن؛ سه مفهوم را با تغییر عبارت یک ایده نساز.
+۴) اگر متن برای ساخت طرح درس کافی یا روشن نیست، خروجی را با خطا متوقف کن و حدس نزن.
+۵) هر هدف، گام، فعالیت، ارزشیابی، شروع و تکلیف باید concept و evidence معتبر داشته باشد.
+۶) هر بخش باید به چند مفهوم محوری درس توجه کند؛ کل طرح نباید فقط روی یک کلمه از عنوان متمرکز شود.
 """
     else:
         task = """یک بسته محتوای آموزشی دقیق و قابل استفاده توسط معلم تولید کن. خروجی باید شامل این کلیدها باشد:
@@ -110,20 +260,36 @@ def generate_teacher_material(mode, grade, subject, chapter, source_text, call_a
     if not isinstance(data, dict):
         raise ValueError("ساختار محتوای تولیدشده معتبر نیست.")
     if mode == "lesson":
+        alignment = _validate_source_alignment(data, source)
+        objectives, objective_concepts = _grounded_items(data.get("objectives"), "اهداف یادگیری", source, alignment["concepts"], 3, 5)
+        steps, step_concepts = _grounded_items(data.get("steps"), "مراحل تدریس", source, alignment["concepts"], 3, 6)
+        activities, activity_concepts = _grounded_items(data.get("activities"), "فعالیت‌های کلاسی", source, alignment["concepts"], 2, 4)
+        assessment, assessment_concepts = _grounded_items(data.get("assessment"), "ارزشیابی", source, alignment["concepts"], 3, 5)
+        engage_items, engage_concepts = _grounded_items([data.get("engage")], "شروع جذاب", source, alignment["concepts"], 1, 1)
+        homework_items, homework_concepts = _grounded_items([data.get("homework")], "تکلیف", source, alignment["concepts"], 1, 1)
+        core_covered = objective_concepts | step_concepts | activity_concepts | assessment_concepts
+        covered = core_covered | engage_concepts | homework_concepts
+        if len(covered) < 3 or not set(alignment["concepts"]).issubset(core_covered):
+            raise ValueError("طرح درس فقط بخشی از متن را پوشش می‌دهد؛ همه مفاهیم اصلی باید در اهداف، مراحل، فعالیت‌ها یا ارزشیابی حضور داشته باشند.")
+        prerequisites = _clean_list(data.get("prerequisites"), 300, 5)
+        materials = _clean_list(data.get("materials"), 300, 8)
+        if not materials:
+            raise ValueError("وسایل آموزشی لازم مشخص نشده است.")
         result = {
-            key: _clean_list(data.get(key), 500, 8)
-            for key in ("objectives", "prerequisites", "steps", "activities", "assessment", "materials")
-        }
-        result.update({
-            "engage": _clean(data.get("engage"), 1000),
-            "homework": _clean(data.get("homework"), 1000),
+            "source_alignment": {
+                "core_message": alignment["core_message"],
+                "concepts": [item["label"] for item in alignment["concepts"].values()],
+            },
+            "objectives": objectives,
+            "prerequisites": prerequisites,
+            "engage": engage_items[0],
+            "steps": steps,
+            "activities": activities,
+            "assessment": assessment,
+            "homework": homework_items[0],
+            "materials": materials,
             "duration": _clean(data.get("duration"), 80),
-        })
-        if (len(result["objectives"]) < 3 or len(result["steps"]) < 3
-                or len(result["activities"]) < 2 or len(result["assessment"]) < 3
-                or not result["engage"] or not result["homework"]
-                or not result["materials"]):
-            raise ValueError("طرح درس ناقص است؛ حداقل ۳ هدف، ۳ گام، ۲ فعالیت و ۳ مورد ارزشیابی همراه با سایر بخش‌های ضروری لازم است.")
+        }
         minutes = _duration_minutes(result["duration"])
         if not 10 <= minutes <= 120:
             raise ValueError("زمان طرح درس باید به‌صورت عددی بین ۱۰ تا ۱۲۰ دقیقه مشخص شود.")
@@ -162,6 +328,13 @@ def create_teacher_material_html(out_path, mode, grade, subject, chapter, data):
     page_title = f"{subject} | {grade} | {chapter}"
     sections = []
     if mode == "lesson":
+        alignment = data.get("source_alignment", {})
+        if alignment:
+            concept_text = "، ".join(alignment.get("concepts", []))
+            sections.append(section(
+                "مبنای محتوایی طرح درس",
+                f"<p><strong>پیام اصلی متن:</strong> {esc(alignment.get('core_message', ''))}</p><p><strong>مفاهیم استخراج‌شده از متن:</strong> {esc(concept_text)}</p>"
+            ))
         sections.append(section("اهداف یادگیری", bullets(data["objectives"])))
         sections.append(section("پیش‌نیازها", bullets(data["prerequisites"])))
         sections.append(section("شروع جذاب کلاس", f"<p>{esc(data['engage'])}</p>"))

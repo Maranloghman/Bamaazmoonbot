@@ -1238,7 +1238,7 @@ async def on_qnum_final(update, ctx):
         with open(html_out, "rb") as f:
             await update.effective_chat.send_document(
                 document=f, filename=f"بازی_ماجراجویی_{subj_label}.html",
-                caption=f"🎮 {game_data['story_title']}\n📚 {subj_label} | {GRADE_NAMES[grade]}\\n🗺️ ۵ مأموریت تعاملی"
+                caption=f"🎮 {game_data['story_title']}\n📚 {subj_label} | {GRADE_NAMES[grade]}\n🗺️ ۵ مأموریت تعاملی"
             )
         return
     if qt == "ws": qt = "mix"

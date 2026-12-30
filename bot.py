@@ -9,6 +9,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton
 from telegram.ext import ApplicationBuilder, CommandHandler, CallbackQueryHandler, MessageHandler, filters, ContextTypes
+from game_engine import generate_game_package, create_game_html as create_adventure_game_html
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
@@ -1161,8 +1162,8 @@ async def on_mode_choice(update, ctx):
         await q.edit_message_text("در حال آماده‌سازی خلاصه... ⏳")
         await send_summary_by_ref(update, ctx, grade, subj_key, ref); return
     if mode == "game":
-        counts = [5, 8]
-        row = [InlineKeyboardButton(f"{to_fa_digits(n)} سوال", callback_data=f"qn:{n}:mix:m:game:{subj_key}:{grade}:{ref}") for n in counts]
+        counts = [5]
+        row = [InlineKeyboardButton("۵ مرحله ماجراجویی", callback_data=f"qn:{n}:mix:m:game:{subj_key}:{grade}:{ref}") for n in counts]
         kb = [row, [InlineKeyboardButton("🔙 بازگشت", callback_data=f"mback:{subj_key}:{grade}:{ref}")]]
         await q.edit_message_text("🎮 بازی تعاملی\nتعداد سوال را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb)); return
     if mode == "worksheet":
@@ -1215,6 +1216,30 @@ async def on_qnum_final(update, ctx):
         await q.edit_message_text("✅ کاربرگ آماده شد.")
         with open(pdf_out, "rb") as f:
             await update.effective_chat.send_document(document=f, filename=f"کاربرگ_{GRADE_NAMES[grade]}_{subj_label}.pdf", caption=f"📝 کاربرگ {subj_label} - {GRADE_NAMES[grade]}\n📖 {content['title']}\nسطح: {diff_text}")
+        return
+    if mode == "game":
+        await q.edit_message_text("در حال طراحی ماجراجویی آموزشی و مأموریت‌های تعاملی... ⏳")
+        try:
+            game_data = await asyncio.to_thread(
+                generate_game_package, GRADE_NAMES[grade], subj_label, content["title"],
+                content["text"], call_ai, parse_json_safe
+            )
+            safe_name = re.sub(r"[^\\w\\u0600-\\u06FF]+", "_", content["title"])[:35]
+            html_out = f"cache/adventure_{update.effective_chat.id}_{safe_name}.html"
+            await asyncio.to_thread(
+                create_adventure_game_html, html_out, GRADE_NAMES[grade],
+                subj_label, content["title"], game_data
+            )
+        except Exception as e:
+            print("Adventure game generation failed:", repr(e)[:500])
+            await q.edit_message_text(f"ساخت بازی کامل نشد: {str(e)[:150]}\\nلطفاً دوباره تلاش کنید.")
+            return
+        await q.edit_message_text("بازی ماجراجویی آماده شد! 🏆")
+        with open(html_out, "rb") as f:
+            await update.effective_chat.send_document(
+                document=f, filename=f"بازی_ماجراجویی_{subj_label}.html",
+                caption=f"🎮 {game_data['story_title']}\\n📚 {subj_label} | {GRADE_NAMES[grade]}\\n🗺️ ۵ مأموریت تعاملی"
+            )
         return
     if qt == "ws": qt = "mix"
     try:

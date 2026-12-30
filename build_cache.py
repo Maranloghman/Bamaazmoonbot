@@ -261,17 +261,26 @@ def find_page_for_title(pages_norm, item, min_idx=0):
                     return idx
         return None
 
+    prefix, num = extract_chapter_info(title)
+
     for terms in (specific_terms, fallback_terms):
         if not terms:
             continue
         page = find_terms(terms, max(0, min_idx), True)
+        if page is None:
+            page = find_terms(terms, max(0, min_idx), False)
         if page is not None:
-            return page
-        page = find_terms(terms, max(0, min_idx), False)
-        if page is not None:
+            # Some textbooks place consecutive lesson titles on a nearly empty
+            # divider page. If the distinctive title is found there, prefer a
+            # later full-content page carrying the same lesson number.
+            if len(clean_line(pages_norm[page])) < 120:
+                later_numbered_page = find_page_by_number(
+                    pages_norm, prefix, num, page + 1
+                )
+                if later_numbered_page is not None:
+                    return later_numbered_page
             return page
 
-    prefix, num = extract_chapter_info(title)
     page = find_page_by_number(pages_norm, prefix, num, max(0, min_idx))
     if page is not None:
         return page

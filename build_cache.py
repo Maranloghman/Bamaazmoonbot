@@ -30,10 +30,59 @@ GRADE_SUBJECTS = {
 BAD_WORDS = ["راهنمای معلم", "کتاب کار", "کار و تمرین", "پاسخ", "تمرین", "آزمون", "نگارش"]
 FA_NUM_MAP = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 ORDINAL_MAP = {"اول":"1","یک":"1","دوم":"2","دو":"2","سوم":"3","سه":"3","چهارم":"4","چهار":"4","پنجم":"5","پنج":"5","ششم":"6","شش":"6","هفتم":"7","هفت":"7","هشتم":"8","هشت":"8","نهم":"9","نه":"9","دهم":"10","ده":"10","یازدهم":"11","یازده":"11","دوازدهم":"12","دوازده":"12"}
+ORDINAL_REVERSE = {v: k for k, v in ORDINAL_MAP.items() if k in ("اول","دوم","سوم","چهارم","پنجم","ششم","هفتم","هشتم","نهم","دهم","یازدهم","دوازدهم")}
+
+# --- override عنوان‌های فارسی اول و اجتماعی سوم تا هیچ‌وقت بهم نریزند ---
+OVERRIDE_TITLES = {
+    "1:farsi": [
+        {"title": "نگاره اول: سلام، خانه‌ی ما این‌جا است", "search": "نگاره اول"},
+        {"title": "نگاره دوم: به مدرسه می‌رویم", "search": "نگاره دوم"},
+        {"title": "نگاره سوم: کلاس من، کلاس تو", "search": "نگاره سوم"},
+        {"title": "نگاره چهارم: بازی، شادی، تماشا", "search": "نگاره چهارم"},
+        {"title": "درس اول: آب", "search": "درس اول"},
+        {"title": "درس دوم: ابر", "search": "درس دوم"},
+        {"title": "درس سوم: مدرسه", "search": "درس سوم"},
+        {"title": "درس چهارم: توت", "search": "درس چهارم"},
+        {"title": "درس پنجم: مادر", "search": "درس پنجم"},
+        {"title": "درس ششم: روستا", "search": "درس ششم"},
+        {"title": "درس هفتم: بوستان", "search": "درس هفتم"},
+        {"title": "درس هشتم: نان", "search": "درس هشتم"},
+        {"title": "درس نهم: ایران", "search": "درس نهم"},
+        {"title": "درس دهم: بازار", "search": "درس دهم"},
+        {"title": "درس یازدهم: تشدید", "search": "درس یازدهم"},
+        {"title": "درس دوازدهم: صدای موج", "search": "درس دوازدهم"},
+        {"title": "درس سیزدهم: علی و معصومه", "search": "درس سیزدهم"},
+        {"title": "درس چهاردهم: رضا", "search": "درس چهاردهم"},
+        {"title": "درس پانزدهم: پیامبر مهربان", "search": "درس پانزدهم"},
+    ],
+    "3:social": [
+        {"title": "درس اول: من به دنیا آمدم", "search": "درس اول"},
+        {"title": "درس دوم: من بزرگ‌تر شده‌ام", "search": "درس دوم"},
+        {"title": "درس سوم: آیا ما مثل هم هستیم؟", "search": "درس سوم"},
+        {"title": "درس چهارم: اعضای خانواده", "search": "درس چهارم"},
+        {"title": "درس پنجم: چرا با هم همکاری می‌کنیم؟", "search": "درس پنجم"},
+        {"title": "درس ششم: مقررات خانه‌ی ما", "search": "درس ششم"},
+        {"title": "درس هفتم: از بزرگ‌ترها قدردانی کنیم", "search": "درس هفتم"},
+        {"title": "درس هشتم: نیازهای خانواده چگونه تأمین می‌شود؟", "search": "درس هشتم"},
+        {"title": "درس نهم: درست مصرف کنیم", "search": "درس نهم"},
+        {"title": "درس دهم: بازیافت", "search": "درس دهم"},
+        {"title": "درس یازدهم: خانه‌ام را دوست دارم", "search": "درس یازدهم"},
+        {"title": "درس دوازدهم: خانه‌ها با هم تفاوت دارند", "search": "درس دوازدهم"},
+        {"title": "درس سیزدهم: خانه‌ی شما چه شکلی است؟", "search": "درس سیزدهم"},
+        {"title": "درس چهاردهم: از خانه محافظت کنیم", "search": "درس چهاردهم"},
+        {"title": "درس پانزدهم: مدرسه‌ی دوست‌داشتنی ما", "search": "درس پانزدهم"},
+        {"title": "درس شانزدهم: مکان‌های مدرسه را بشناسیم", "search": "درس شانزدهم"},
+        {"title": "درس هفدهم: خانه‌ی شما کجاست؟", "search": "درس هفدهم"},
+        {"title": "درس هجدهم: جهت‌های اصلی", "search": "درس هجدهم"},
+        {"title": "درس نوزدهم: ایمنی در کوچه و خیابان", "search": "درس نوزدهم"},
+    ],
+}
 
 def norm_fa(s):
     if not s: return ""
-    return s.replace("ي","ی").replace("ك","ک").replace("\u200c"," ").translate(FA_NUM_MAP)
+    s = s.replace("ي","ی").replace("ك","ک").replace("ۀ","ه").replace("ة","ه").replace("\u200c"," ")
+    s = re.sub(r"[\u064B-\u0652\u0640]", "", s)
+    return s.translate(FA_NUM_MAP)
 
 def norm_compact(s):
     return re.sub(r"[\s\-:،,.؛;()\[\]{}«»\"'!؟?]+", "", norm_fa(s))
@@ -51,7 +100,8 @@ def is_sentence_like(t):
     tc = t.strip()
     if len(tc) > 55: return True
     if re.search(r"[.؟?!]", tc): return True
-    if any(w in tc for w in ["است.", "می‌شود", "هستند", "بوده"]): return True
+    if any(w in tc for w in ["است.", "است ", "می‌شود", "می شود", "هستند", "بوده", "دارند", "کنند"]): return True
+    if re.match(r"^(آن|این|وقتی|اگر|چون|زیرا|همان|همین)\b", tc): return True
     return False
 
 def fetch(url):
@@ -119,43 +169,58 @@ def load_titles_config():
     if os.path.exists(path):
         try:
             with open(path,"r",encoding="utf-8") as f: return json.load(f)
-        except Exception as e: print("titles:", e)
+        except Exception as e: print("خطای JSON در titles.json:", e)
     return {}
 
 def is_toc_page(ptxt):
     lines = [l.strip() for l in ptxt.splitlines() if l.strip()]
     if len(lines) < 5: return False
-    hits = sum(1 for l in lines[:25] if re.search(r"^(?:فصل|درس|بخش|واحد|تم|نگاره)\s*[0-9۰-۹]", l))
+    hits = sum(1 for l in lines[:25] if re.search(r"^(?:فصل|درس|بخش|واحد|تم|نگاره)\s*[0-9۰-۹]?|^(?:فصل|درس|بخش|واحد|تم|نگاره)\s+(?:اول|دوم|سوم|چهارم|پنجم|ششم)", l))
     return hits >= 3 and len(ptxt) < 1800
 
-def extract_chapter_number(title):
+def extract_chapter_info(title):
     t = norm_fa(title)
-    m = re.search(r"(?:فصل|درس|بخش|واحد|تم|نگاره)\s*([0-9]+)", t)
-    if m: return int(m.group(1))
-    m = re.search(r"(?:فصل|درس|بخش|واحد|تم|نگاره)\s*(\S+)", t)
-    if m and m.group(1).strip(":.- ") in ORDINAL_MAP: return int(ORDINAL_MAP[m.group(1).strip(":.- ")])
-    return None
+    m = re.search(r"(فصل|درس|بخش|واحد|تم|نگاره)\s*([0-9]+|اول|دوم|سوم|چهارم|پنجم|ششم|هفتم|هشتم|نهم|دهم|یازدهم|دوازدهم|یک|دو|سه|چهار|پنج|شش|هفت|هشت|نه|ده|یازده|دوازده)", t)
+    if m: return m.group(1), m.group(2)
+    return None, None
 
 def title_search_terms(title):
     t = norm_fa(title)
-    clean = re.sub(r"^(?:فصل|درس|بخش|واحد|تم|نگاره)\s*[0-9一二三四五六七八九十اولدومسومچهارمپنجمششمعنوان]+\s*[:.\-]?\s*", "", t).strip()
-    terms = [s for s in (t, clean) if s and len(s) >= 2]
+    clean = re.sub(r"^(?:فصل|درس|بخش|واحد|تم|نگاره)\s*[0-9۰-۹]+\s*[:.\-]?\s*", "", t).strip()
+    terms = set()
+    for s in (t, clean):
+        if s and len(s) >= 2: terms.add(norm_compact(s))
+    prefix, num = extract_chapter_info(title)
+    if prefix and num:
+        if num.isdigit():
+            word = ORDINAL_REVERSE.get(num)
+            if word: terms.add(norm_compact(f"{prefix} {word}"))
+        else:
+            digit = ORDINAL_MAP.get(num)
+            if digit: terms.add(norm_compact(f"{prefix} {digit}"))
     if clean:
         parts = clean.split()
-        if len(parts) >= 2: terms.append(" ".join(parts[:2]))
-        if len(parts) >= 3: terms.append(" ".join(parts[-2:]))
-    out, seen = [], set()
+        if len(parts) >= 2: terms.add(norm_compact(" ".join(parts[:2])))
+        if len(parts) >= 3: terms.add(norm_compact(" ".join(parts[-2:])))
+    out = []
     for x in terms:
-        c = norm_compact(x)
-        if len(c) >= 2 and c not in seen: seen.add(c); out.append(c)
+        if len(x) >= 2 and x not in out: out.append(x)
     return out
 
-def find_page_by_number(pages_norm, num, min_idx):
-    if num is None: return None
+def find_page_by_number(pages_norm, prefix, num, min_idx):
+    if not prefix or not num: return None
     num_str = str(num)
-    pats = [re.compile(rf"^\s*(?:فصل|درس|بخش|واحد|تم|نگاره)\s*{num_str}\b", re.MULTILINE)]
-    for w, d in ORDINAL_MAP.items():
-        if d == num_str: pats.append(re.compile(rf"^\s*(?:فصل|درس|بخش|واحد|تم|نگاره)\s*{re.escape(w)}\b", re.MULTILINE))
+    if num_str.isdigit():
+        pats = [re.compile(rf"^\s*{re.escape(prefix)}\s*{num_str}\b", re.MULTILINE)]
+        word = ORDINAL_REVERSE.get(num_str)
+        if word:
+            pats.append(re.compile(rf"^\s*{re.escape(prefix)}\s*{re.escape(word)}\b", re.MULTILINE))
+    else:
+        word = num
+        digit = ORDINAL_MAP.get(word)
+        pats = [re.compile(rf"^\s*{re.escape(prefix)}\s*{re.escape(word)}\b", re.MULTILINE)]
+        if digit:
+            pats.append(re.compile(rf"^\s*{re.escape(prefix)}\s*{digit}\b", re.MULTILINE))
     for idx in range(min_idx, len(pages_norm)):
         ptxt = pages_norm[idx]
         if is_toc_page(ptxt): continue
@@ -170,21 +235,18 @@ def find_page_for_title(pages_norm, item, min_idx=0):
     else:
         title = str(item); search = title
     terms = title_search_terms(search)
-    # ۱) خطوط اول صفحه
     for idx in range(min_idx, len(pages_norm)):
         ptxt = pages_norm[idx]
         if is_toc_page(ptxt): continue
         head_area = norm_compact("\n".join(ptxt.splitlines()[:25]))
         if any(term and term in head_area for term in terms): return idx
-    # ۲) کل صفحه
     for idx in range(min_idx, len(pages_norm)):
         ptxt = pages_norm[idx]
         if is_toc_page(ptxt): continue
         if any(term and term in norm_compact(ptxt) for term in terms): return idx
-    # ۳) شماره فصل/درس
-    pg = find_page_by_number(pages_norm, extract_chapter_number(title), min_idx)
+    prefix, num = extract_chapter_info(title)
+    pg = find_page_by_number(pages_norm, prefix, num, min_idx)
     if pg is not None: return pg
-    # ۴) از ابتدا
     for idx in range(0, len(pages_norm)):
         ptxt = pages_norm[idx]
         if is_toc_page(ptxt): continue
@@ -203,24 +265,34 @@ def find_chapters_by_titles(pages_norm, titles_list):
         else:
             results.append({"page": None, "title": title, "found": False})
     n = len(results)
-    for i, r in enumerate(results):
-        if r["found"]: continue
-        prev_p = next((results[j]["page"] for j in range(i-1,-1,-1) if results[j]["found"]), None)
-        next_p = next((results[j]["page"] for j in range(i+1,n) if results[j]["found"]), None)
-        if prev_p is not None and next_p is not None: r["page"] = (prev_p + next_p)//2
-        elif prev_p is not None: r["page"] = prev_p + 1
-        elif next_p is not None: r["page"] = max(0, next_p - 1)
-        else: r["page"] = 0
-        r["found"] = True
+    found_count = sum(1 for r in results if r["found"])
+    # اگر خیلی کم پیدا شد، توزیع مساوی بین صفحات انجام بده
+    if found_count < max(2, n * 0.4):
+        total_pages = len(pages_norm)
+        start_page = 2
+        end_page = max(total_pages - 1, start_page + 1)
+        step = max((end_page - start_page) / max(n, 1), 1)
+        for i, r in enumerate(results):
+            r["page"] = min(int(start_page + i * step), total_pages - 1)
+            r["found"] = True
+    else:
+        for i, r in enumerate(results):
+            if r["found"]: continue
+            prev_p = next((results[j]["page"] for j in range(i-1,-1,-1) if results[j]["found"]), None)
+            next_p = next((results[j]["page"] for j in range(i+1,n) if results[j]["found"]), None)
+            if prev_p is not None and next_p is not None: r["page"] = (prev_p + next_p)//2
+            elif prev_p is not None: r["page"] = prev_p + 1
+            elif next_p is not None: r["page"] = max(0, next_p - 1)
+            else: r["page"] = 0
+            r["found"] = True
     out, last = [], 0
     for r in results:
         pg = max(r["page"], last); out.append({"page": pg, "title": r["title"]}); last = pg
     return out
 
-# Regex سخت‌گیرانه: فقط ابتدای خط و بدون جمله
 HEAD_RE = re.compile(
     r"^\s*(?:فصل|درس|بخش|واحد|تم|نگاره)\s*[:.\-]?\s*"
-    r"(?:[0-9]{1,2}|اول|دوم|سوم|چهارم|پنجم|ششم|هفتم|هشتم|نهم|دهم|یازدهم|دوازدهم|یک|دو|سه|چهار|پنج|شش|هفت|هشت|نه|ده)"
+    r"(?:[0-9]{1,2}|اول|دوم|سوم|چهارم|پنجم|ششم|هفتم|هشتم|نهم|دهم|یازدهم|دوازدهم)"
     r"(?:\s*[:.\-]?\s*[^\n\.\!\؟\?]{0,35})?$",
     re.MULTILINE,
 )
@@ -249,7 +321,7 @@ def extract_chapters_by_regex(pages_norm):
         lines = [clean_line(l) for l in ptxt.splitlines() if clean_line(l)]
         if not lines: continue
         for l in lines[:12]:
-            if len(l) > 65: continue
+            if len(l) > 60: continue
             m = HEAD_RE.match(l)
             if m:
                 title = clean_line(l)
@@ -280,8 +352,7 @@ def extract_book_data(pdf_path, titles_list=None):
     meta = []
     if titles_list:
         meta = find_chapters_by_titles(norm, titles_list)
-        print(f"   titles.json: {len(meta)} عنوان")
-        # اگر تعداد پیدا شده خیلی کم بود و کتاب titles داره، از outline/فقط برای پرکردن استفاده نکن تا ترتیب بهم نریزه
+        print(f"   titles.json/override: {len(meta)} عنوان")
     if not meta or len(meta) < 2:
         outline_ch = extract_chapters_from_outline(doc)
         if len(outline_ch) >= 2: print(f"   outline: {len(outline_ch)}"); meta = outline_ch
@@ -316,9 +387,10 @@ def main():
                 continue
             bid = chosen["id"]; print(f"✅ {key} -> {chosen['title']} ({bid})")
             books_index[key] = {"id": bid, "title": chosen["title"]}
+            titles_list = OVERRIDE_TITLES.get(key) or titles_cfg.get(key)
             try:
                 pdf_path = download_pdf(bid)
-                data = extract_book_data(pdf_path, titles_list=titles_cfg.get(key))
+                data = extract_book_data(pdf_path, titles_list=titles_list)
                 chapters_data[bid] = data
                 print("   📖", len(data["chapters"]), "فصل |", " | ".join(c["title"][:20] for c in data["chapters"][:5]))
             except Exception as e: print("   ❌", bid, e)

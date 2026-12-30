@@ -1174,7 +1174,8 @@ async def on_subject(update, ctx):
     if not chapters:
         await q.edit_message_text("فصلی پیدا نشد.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data=f"grade:{grade}")]])); return
     kb = [[InlineKeyboardButton(ch["title"], callback_data=f"ch:{subj_key}:{grade}:{i}")] for i, ch in enumerate(chapters)]
-    kb.append([InlineKeyboardButton("📚 آزمون از چند فصل", callback_data=f"mcstart:{subj_key}:{grade}")])
+    if ctx.user_data.get("section") in (None, "quiz"):
+        kb.append([InlineKeyboardButton("📚 آزمون از چند فصل", callback_data=f"mcstart:{subj_key}:{grade}")])
     kb.append([InlineKeyboardButton("🔙 بازگشت", callback_data=f"grade:{grade}")])
     await q.edit_message_text(f"کتاب {subj_label} {GRADE_NAMES[grade]}\nفصل را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb))
 async def on_chapter(update, ctx):
@@ -1511,7 +1512,8 @@ async def on_mc_done(update, ctx):
     ref = "mc" + ",".join(str(i) for i in indices)
     kb = build_mode_keyboard(
         mc["subj_key"], mc["grade"], ref,
-        back_cb=f"subj:{mc['subj_key']}:{mc['grade']}"
+        back_cb=f"subj:{mc['subj_key']}:{mc['grade']}",
+        section=ctx.user_data.get("section")
     )
     await q.edit_message_text(
         f"فصل‌های انتخاب‌شده: {len(indices)}\nچه محتوایی بسازیم؟",

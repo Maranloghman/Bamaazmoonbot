@@ -204,6 +204,11 @@ def generate_teacher_material(mode, grade, subject, chapter, source_text, call_a
     source = _clean(source_text, 6500)
     if len(source) < 120 or len(_meaningful_tokens(source)) < 12:
         raise ValueError("متن منبع برای استخراج محتوای واقعی درس کافی نیست؛ عنوان درس به‌تنهایی مبنای طرح درس نیست.")
+    chapter_label = _clean(chapter, 160)
+    if not re.match(r"^صفحه\s*\d+", chapter_label):
+        title_tokens = _meaningful_tokens(chapter_label)
+        if title_tokens and not title_tokens.intersection(_meaningful_tokens(source)):
+            raise ValueError("متن منبع با عنوان مبحث انتخاب‌شده هم‌خوان نیست؛ از تولید طرح درس برای فصل اشتباه جلوگیری شد.")
     grade_guidance = _grade_guidance(grade)
     if mode == "lesson":
         task = """ابتدا متن منبع را کامل تحلیل کن؛ سپس فقط بر اساس همان متن طرح درس بساز. عنوان درس فقط شناسه است و هرگز برای حدس‌زدن موضوع، پیام یا فعالیت‌ها کافی نیست.

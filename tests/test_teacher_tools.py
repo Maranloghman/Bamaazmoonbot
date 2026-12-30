@@ -132,6 +132,15 @@ class TeacherToolsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "عنوان درس به‌تنهایی"):
             self.generate("lesson", self.lesson_payload(), source="بوی نرگس")
 
+    def test_rejects_source_from_a_different_chapter(self):
+        wrong_source = (
+            "عددهای ریاضی را با هم جمع می‌کنیم و برای پیدا کردن پاسخ از روش‌های گوناگون استفاده می‌کنیم. "
+            "دانش‌آموزان مسئله‌ها را حل می‌کنند و نتیجه را در دفتر می‌نویسند. "
+            "این تمرین برای یادگیری جمع و تفریق عددها طراحی شده است."
+        )
+        with self.assertRaisesRegex(ValueError, "عنوان مبحث انتخاب‌شده هم‌خوان نیست"):
+            self.generate("lesson", self.lesson_payload(), source=wrong_source)
+
     def test_rejects_incomplete_lesson_plan(self):
         payload = self.lesson_payload()
         payload["steps"] = ["فقط یک گام"]

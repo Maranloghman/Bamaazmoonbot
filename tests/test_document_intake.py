@@ -9,6 +9,7 @@ from PIL import Image
 from document_intake import (
     DocumentIntakeError,
     MAX_FILE_BYTES,
+    MAX_IMAGE_PIXELS,
     MAX_OCR_PAGES,
     extract_document_text,
 )
@@ -70,6 +71,27 @@ class DocumentIntakeTests(unittest.TestCase):
             with self.assertRaisesRegex(DocumentIntakeError, 'تقسیم کنید'):
                 extract_document_text('large_scan.pdf', payload)
         ocr.assert_not_called()
+
+    def test_ocr_extracts_uploaded_image(self):
+        image_data = BytesIO()
+        Image.new('RGB', (600, 400), 'white').save(image_data, format='PNG')
+        with patch('document_intake._ocr_image', return_value='متن تصویر فارسی') as ocr:
+            result = extract_document_text('lesson.png', image_data.getvalue())
+        self.assertEqual(result['format'], 'image')
+        self.assertEqual(result['pages'], 1)
+        self.assertEqual(result['ocr_pages'], 1)
+        self.assertEqual(result['text'], 'متن تصویر فارسی')
+        ocr.assert_called_once()
+
+    def test_rejects_invalid_image_bytes(self):
+        with self.assertRaisesRegex(DocumentIntakeError, 'تصویر معتبر'):
+            extract_document_text('broken.png', b'not an image')
+
+    def test_rejects_oversized_image_dimensions(self):
+        image_data = BytesIO()
+        Image.new('RGB', (5000, 5000), 'white').save(image_data, format='PNG')
+        with self.assertRaisesRegex(DocumentIntakeError, 'ابعاد تصویر'):
+            extract_document_text('huge.png', image_data.getvalue())
 
     def test_extracts_docx_paragraphs_and_tables(self):
         result = extract_document_text('lesson.docx', make_docx())

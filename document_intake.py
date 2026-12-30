@@ -13,6 +13,7 @@ MAX_FILE_BYTES = 10 * 1024 * 1024
 MAX_PDF_PAGES = 50
 MAX_OCR_PAGES = 12
 MAX_TEXT_CHARS = 50_000
+MAX_IMAGE_PIXELS = 20_000_000
 OCR_PAGE_TIMEOUT_SECONDS = 15
 
 
@@ -59,6 +60,55 @@ def _ocr_pdf_page(page) -> str:
         raise DocumentIntakeError(
             'خواندن یکی از صفحات تصویری با OCR ناموفق بود؛ کیفیت تصویر را بررسی کنید.'
         ) from exc
+
+
+def _ocr_image(image) -> str:
+    """OCR one validated image using local Persian/English Tesseract models."""
+    try:
+        import pytesseract
+        from PIL import ImageOps
+
+        prepared = ImageOps.exif_transpose(image).convert('L')
+        return pytesseract.image_to_string(
+            prepared,
+            lang='fas+eng',
+            config='--psm 6',
+            timeout=OCR_PAGE_TIMEOUT_SECONDS,
+        )
+    except ImportError as exc:
+        raise DocumentIntakeError(
+            'امکان OCR روی این سرور نصب نیست؛ لطفاً فایل دیگری ارسال کنید.'
+        ) from exc
+    except Exception as exc:
+        message = str(exc).lower()
+        if 'tesseract' in message or 'language' in message or 'fas' in message:
+            raise DocumentIntakeError(
+                'موتور OCR فارسی در دسترس نیست؛ لطفاً کمی بعد دوباره تلاش کنید.'
+            ) from exc
+        raise DocumentIntakeError(
+            'خواندن تصویر با OCR ناموفق بود؛ وضوح و جهت تصویر را بررسی کنید.'
+        ) from exc
+
+
+def _open_validated_image(content: bytes):
+    try:
+        from PIL import Image, ImageOps
+        with Image.open(io.BytesIO(content)) as probe:
+            if getattr(probe, 'n_frames', 1) != 1:
+                raise DocumentIntakeError('تصویر متحرک پشتیبانی نمی‌شود؛ یک تصویر ثابت ارسال کنید.')
+            probe.verify()
+        image = Image.open(io.BytesIO(content))
+        image.load()
+        image = ImageOps.exif_transpose(image)
+        if image.width < 1 or image.height < 1:
+            raise DocumentIntakeError('ابعاد تصویر معتبر نیست.')
+        if image.width * image.height > MAX_IMAGE_PIXELS:
+            raise DocumentIntakeError('ابعاد تصویر بیش از حد بزرگ است؛ تصویر را کوچک‌تر کنید.')
+        return image
+    except DocumentIntakeError:
+        raise
+    except Exception as exc:
+        raise DocumentIntakeError('فایل تصویر معتبر یا قابل‌خواندن نیست.') from exc
 
 
 def extract_document_text(filename: str, content: bytes) -> dict:
@@ -110,6 +160,13 @@ def extract_document_text(filename: str, content: bytes) -> dict:
         text = _clean_text('\n\n'.join(chunks))
         fmt = 'pdf'
 
+    elif suffix in ('.png', '.jpg', '.jpeg', '.webp'):
+        image = _open_validated_image(bytes(content))
+        text = _clean_text(_ocr_image(image))
+        page_count = 1
+        ocr_pages = 1
+        fmt = 'image'
+
     elif suffix == '.docx':
         try:
             document = Document(io.BytesIO(bytes(content)))
@@ -124,7 +181,7 @@ def extract_document_text(filename: str, content: bytes) -> dict:
         fmt = 'docx'
 
     else:
-        raise DocumentIntakeError('فعلاً فقط فایل PDF و Word با پسوند DOCX پشتیبانی می‌شود.')
+        raise DocumentIntakeError('فعلاً فایل PDF، Word با پسوند DOCX و تصویر PNG/JPG/WEBP پشتیبانی می‌شود.')
 
     if not text:
         raise DocumentIntakeError(

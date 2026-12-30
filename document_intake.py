@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import re
+import time
 from pathlib import Path
 
 import fitz
@@ -15,6 +16,23 @@ MAX_OCR_PAGES = 12
 MAX_TEXT_CHARS = 50_000
 MAX_IMAGE_PIXELS = 20_000_000
 OCR_PAGE_TIMEOUT_SECONDS = 15
+UPLOAD_SESSION_TTL_SECONDS = 20 * 60
+
+
+def validate_upload_size(actual_size: int, reported_size: int | None = None) -> None:
+    if reported_size is not None and reported_size > MAX_FILE_BYTES:
+        raise DocumentIntakeError('حجم فایل نباید بیشتر از ۱۰ مگابایت باشد.')
+    if not isinstance(actual_size, int) or actual_size < 0 or actual_size > MAX_FILE_BYTES:
+        raise DocumentIntakeError('حجم فایل نباید بیشتر از ۱۰ مگابایت باشد.')
+
+
+def is_upload_session_expired(uploaded_at: float, now: float | None = None) -> bool:
+    try:
+        timestamp = float(uploaded_at)
+        current = time.time() if now is None else float(now)
+    except (TypeError, ValueError):
+        return True
+    return timestamp <= 0 or current < timestamp or current - timestamp > UPLOAD_SESSION_TTL_SECONDS
 
 
 class DocumentIntakeError(ValueError):
@@ -116,8 +134,7 @@ def extract_document_text(filename: str, content: bytes) -> dict:
         raise DocumentIntakeError('نام فایل معتبر نیست.')
     if not isinstance(content, (bytes, bytearray)) or not content:
         raise DocumentIntakeError('فایل خالی یا نامعتبر است.')
-    if len(content) > MAX_FILE_BYTES:
-        raise DocumentIntakeError('حجم فایل نباید بیشتر از ۱۰ مگابایت باشد.')
+    validate_upload_size(len(content))
 
     suffix = Path(filename).suffix.lower()
     ocr_pages = 0

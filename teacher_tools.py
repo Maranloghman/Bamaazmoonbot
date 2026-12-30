@@ -91,20 +91,23 @@ _PEDAGOGICAL_TOKENS = {
     "وسایل", "ابزار", "تکلیف", "خانه", "کوتاه", "روشن", "دقیق", "درست", "نادرست",
     "دلیل", "چرا", "چگونه", "چطور", "کدام", "نتیجه", "نکته", "تجربه", "نظر",
     "فکر", "پیشنهاد", "مرتبط", "مربوط", "متناسب", "مشارکت", "عملکرد", "پاسخگو",
-    "کند", "کنند", "خواهد", "بخواهد", "میخواهد", "میکند", "میدهند", "میدهد", "برد", "میبرد", "ثبت", "ببر", "هستند", "اشاره", "کسی", "بده", "درباره",
+    "کند", "کنند", "دهد", "شده", "خواهد", "بخواهد", "میخواهد", "میکند", "میدهند", "میدهد", "برد", "میبرد", "ثبت", "ببر", "هستند", "اشاره", "کسی", "بده", "درباره",
     "میگوید", "میگو", "توصیفشده", "پایانی", "آغاز", "شروع", "پایان",
 }
 
 
 def _meaningful_tokens(value):
     result = set()
+    suffixes = ("ترین", "های", "ها", "تر", "ان", "ات", "یی", "ی", "مان", "تان", "ش")
     for token in _normalized_match_text(value).split():
-        if len(token) < 3 or token in _PERSIAN_STOPWORDS:
+        if len(token) < 3:
             continue
-        result.add(token)
-        for suffix in ("ترین", "های", "ها", "تر", "ان", "ات", "ی", "یی", "مان", "تان", "ش"):
+        for suffix in suffixes:
             if len(token) > len(suffix) + 2 and token.endswith(suffix):
-                result.add(token[:-len(suffix)])
+                token = token[:-len(suffix)]
+                break
+        if len(token) >= 3 and token not in _PERSIAN_STOPWORDS:
+            result.add(token)
     return result
 
 
@@ -160,7 +163,7 @@ def _validate_source_alignment(data, source):
 
 def _grounded_items(items, field_name, source, concepts, minimum, maximum):
     if not isinstance(items, list) or not minimum <= len(items) <= maximum:
-        raise ValueError(f"تعداد موارد بخش «{field_name}» معتبر نیست.")
+        raise ValueError(f"طرح درس ناقص است؛ تعداد موارد بخش «{field_name}» معتبر نیست.")
     result = []
     used_concepts = set()
     for item in items:

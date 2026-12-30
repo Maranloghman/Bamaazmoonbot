@@ -1588,18 +1588,6 @@ def trigger_github_cache_workflow():
 async def on_text_general(update, ctx):
     text = (update.message.text or "").strip()
     if "منوی اصلی" in text: ctx.user_data.pop("awaiting_tg_answer", None); await menu_home(update, ctx); return
-    section_routes = {
-        "طراحی آزمون": "quiz",
-        "طرح درس": "lesson",
-        "محتوای آموزشی": "content",
-        "طراحی کاربرگ": "worksheet",
-        "بازی و فعالیت": "game",
-    }
-    for label, section in section_routes.items():
-        if label in text:
-            await menu_books(update, ctx)
-            ctx.user_data["section"] = section
-            return
     if ctx.user_data.get("awaiting_assessment"):
         parts = [part.strip() for part in text.split("|", 3)]
         if len(parts) != 4 or not all(parts):
@@ -1629,6 +1617,18 @@ async def on_text_general(update, ctx):
                 caption=f"📊 ارزشیابی توصیفی | {grade_label} | {subject_label}\n📖 {topic}"
             )
         return
+    section_routes = {
+        "طراحی آزمون": "quiz",
+        "طرح درس": "lesson",
+        "محتوای آموزشی": "content",
+        "طراحی کاربرگ": "worksheet",
+        "بازی و فعالیت": "game",
+    }
+    for label, section in section_routes.items():
+        if label in text:
+            await menu_books(update, ctx)
+            ctx.user_data["section"] = section
+            return
     if "ارزشیابی توصیفی" in text:
         ctx.user_data.clear()
         ctx.user_data["awaiting_assessment"] = True

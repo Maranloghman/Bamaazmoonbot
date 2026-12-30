@@ -17,7 +17,7 @@ from document_intake import (
 def make_pdf(text='Sample exam text'):
     doc = fitz.open()
     page = doc.new_page()
-    page.insert_text((72, 72), text)
+    page.insert_textbox(fitz.Rect(50, 50, 550, 100), text, fontsize=12)
     data = doc.tobytes()
     doc.close()
     return data

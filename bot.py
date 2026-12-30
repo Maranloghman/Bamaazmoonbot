@@ -1224,7 +1224,7 @@ async def on_qnum_final(update, ctx):
                 generate_game_package, GRADE_NAMES[grade], subj_label, content["title"],
                 content["text"], call_ai, parse_json_safe
             )
-            safe_name = re.sub(r"[^\\w\\u0600-\\u06FF]+", "_", content["title"])[:35]
+            safe_name = re.sub(r"[^\w\u0600-\u06FF]+", "_", content["title"])[:35]
             html_out = f"cache/adventure_{update.effective_chat.id}_{safe_name}.html"
             await asyncio.to_thread(
                 create_adventure_game_html, html_out, GRADE_NAMES[grade],
@@ -1232,13 +1232,13 @@ async def on_qnum_final(update, ctx):
             )
         except Exception as e:
             print("Adventure game generation failed:", repr(e)[:500])
-            await q.edit_message_text(f"ساخت بازی کامل نشد: {str(e)[:150]}\\nلطفاً دوباره تلاش کنید.")
+            await q.edit_message_text(f"ساخت بازی کامل نشد: {str(e)[:150]}\nلطفاً دوباره تلاش کنید.")
             return
         await q.edit_message_text("بازی ماجراجویی آماده شد! 🏆")
         with open(html_out, "rb") as f:
             await update.effective_chat.send_document(
                 document=f, filename=f"بازی_ماجراجویی_{subj_label}.html",
-                caption=f"🎮 {game_data['story_title']}\\n📚 {subj_label} | {GRADE_NAMES[grade]}\\n🗺️ ۵ مأموریت تعاملی"
+                caption=f"🎮 {game_data['story_title']}\n📚 {subj_label} | {GRADE_NAMES[grade]}\\n🗺️ ۵ مأموریت تعاملی"
             )
         return
     if qt == "ws": qt = "mix"

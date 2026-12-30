@@ -26,8 +26,15 @@ def _clean_list(value, limit=500, maximum=8):
 
 def _grade_guidance(grade):
     label = _clean(grade, 80)
-    match = re.search(r"([1-6])", label.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")))
+    normalized = label.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))
+    match = re.search(r"([1-6])", normalized)
     number = int(match.group(1)) if match else 0
+    if not number:
+        grade_words = {
+            "اول": 1, "دوم": 2, "سوم": 3,
+            "چهارم": 4, "پنجم": 5, "ششم": 6,
+        }
+        number = next((value for word, value in grade_words.items() if word in label), 0)
     if number in (1, 2):
         return (
             "دانش‌آموزان پایه اول و دوم: جمله‌های کوتاه، واژگان ساده، "

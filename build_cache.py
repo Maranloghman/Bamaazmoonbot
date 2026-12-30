@@ -276,13 +276,6 @@ def find_page_for_title(pages_norm, item, min_idx=0):
     if page is not None:
         return page
 
-    # Last-resort backward search is still title-specific, never generic-first.
-    for terms in (specific_terms, fallback_terms):
-        if not terms:
-            continue
-        page = find_terms(terms, 0, True)
-        if page is not None:
-            return page
     return None
 
 def find_chapters_by_titles(pages_norm, titles_list):

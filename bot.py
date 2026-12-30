@@ -1143,7 +1143,7 @@ async def on_home(update, ctx):
     await q.answer()
     ctx.user_data.clear()
     await q.delete_message()
-    await q.message.reply_text("🏠 منوی اصلی دستیار معلم", reply_markup=main_menu_keyboard(q.from_user.id))
+    await ctx.bot.send_message(chat_id=q.message.chat_id, text="🏠 منوی اصلی دستیار معلم", reply_markup=main_menu_keyboard(q.from_user.id))
 
 async def on_enter(update, ctx):
     q = update.callback_query; await q.answer()

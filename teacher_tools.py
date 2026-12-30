@@ -259,6 +259,23 @@ def generate_teacher_material(mode, grade, subject, chapter, source_text, call_a
     data = parse_json_safe(raw)
     if not isinstance(data, dict):
         raise ValueError("ساختار محتوای تولیدشده معتبر نیست.")
+    if mode == "lesson" and not isinstance(data.get("source_alignment"), dict):
+        # Some models omit the analysis object when asked for the complete plan.
+        # Request that analysis once more, explicitly, without weakening validation.
+        repair_prompt = f"""در پاسخ قبلی، بخش source_alignment جا افتاده است. فقط همین بخش را اکنون تولید کن.
+خروجی دقیقاً یک شیء JSON با این ساختار باشد:
+{{"source_alignment":{{"core_message":"پیام اصلی روشن و مستند","core_evidence":"نقل‌قول پیوسته و عیناً از متن","concepts":[{{"label":"مفهوم متمایز","evidence":"نقل‌قول پیوسته و عیناً از متن"}}]}}}}
+۳ تا ۶ مفهوم متمایز از بخش‌های مختلف متن استخراج کن. نقل‌قول‌ها باید عیناً در متن زیر وجود داشته باشند؛ هیچ واژه یا رخدادی نساز.
+پایه: {grade}
+درس: {subject}
+مبحث: {chapter}
+متن منبع:
+{source}
+فقط JSON معتبر برگردان.
+"""
+        repaired = parse_json_safe(call_ai(repair_prompt, json_mode=True))
+        if isinstance(repaired, dict) and isinstance(repaired.get("source_alignment"), dict):
+            data["source_alignment"] = repaired["source_alignment"]
     if mode == "lesson":
         alignment = _validate_source_alignment(data, source)
         objectives, objective_concepts = _grounded_items(data.get("objectives"), "اهداف یادگیری", source, alignment["concepts"], 3, 5)

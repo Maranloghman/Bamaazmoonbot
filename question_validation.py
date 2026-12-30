@@ -22,7 +22,7 @@ def has_distinct_options(options, expected_count=4):
     for option in options:
         if not isinstance(option, str):
             option = str(option)
-        key = re.sub(r"\\s+", "", option).casefold()
+        key = re.sub(r"\s+", "", option).casefold()
         if not key:
             return False
         normalized.append(key)

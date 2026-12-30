@@ -915,14 +915,17 @@ def tg_math_text(text):
     return to_fa_digits(s)
 
 # --- Menus ---
-def build_mode_keyboard(subj_key, grade, ref):
-    return InlineKeyboardMarkup([
+def build_mode_keyboard(subj_key, grade, ref, back_cb=None):
+    rows = [
         [InlineKeyboardButton("🎮 بازی تعاملی", callback_data=f"mode:game:{subj_key}:{grade}:{ref}")],
         [InlineKeyboardButton("📝 آزمون تعاملی در تلگرام", callback_data=f"mode:tg:{subj_key}:{grade}:{ref}")],
         [InlineKeyboardButton("📄 نمونه سوال", callback_data=f"mode:pdf:{subj_key}:{grade}:{ref}")],
         [InlineKeyboardButton("📘 خلاصه", callback_data=f"mode:sum:{subj_key}:{grade}:{ref}")],
         [InlineKeyboardButton("📝 طراحی کاربرگ", callback_data=f"mode:worksheet:{subj_key}:{grade}:{ref}")],
-    ])
+    ]
+    if back_cb:
+        rows.append([InlineKeyboardButton("🔙 بازگشت", callback_data=back_cb)])
+    return InlineKeyboardMarkup(rows)
 
 async def start(update, ctx):
     ctx.user_data.clear()
@@ -986,15 +989,15 @@ async def on_subject(update, ctx):
     kb.append([InlineKeyboardButton("📚 آزمون از چند فصل", callback_data=f"mcstart:{subj_key}:{grade}")])
     kb.append([InlineKeyboardButton("🔙 بازگشت", callback_data=f"grade:{grade}")])
     await q.edit_message_text(f"کتاب {subj_label} {GRADE_NAMES[grade]}\nفصل را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb))
-
 async def on_chapter(update, ctx):
-    q = update.callback_query; await q.answer()
+    q = update.callback_query
+    await q.answer()
     _, subj_key, grade_str, idx_str = q.data.split(":")
-    grade = int(grade_str); idx = int(idx_str); ref = f"c{idx}"
-    kb = build_mode_keyboard(subj_key, grade, ref)
-    kb.inline_keyboard.append([InlineKeyboardButton("🔙 بازگشت به فصل‌ها", callback_data=f"subj:{subj_key}:{grade}")])
+    grade = int(grade_str)
+    idx = int(idx_str)
+    ref = f"c{idx}"
+    kb = build_mode_keyboard(subj_key, grade, ref, back_cb=f"subj:{subj_key}:{grade}")
     await q.edit_message_text("چه نوع محتوایی می‌خواهید؟", reply_markup=kb)
-
 async def show_mode_keyboard_again(update, ctx):
     q = update.callback_query; await q.answer()
     _, subj_key, grade_str, ref = q.data.split(":")
@@ -1258,14 +1261,24 @@ async def on_mc_clear(update, ctx):
     await q.edit_message_text("📚 انتخاب‌ها پاک شد:", reply_markup=mc_keyboard(mc["subj_key"], mc["grade"], mc["selected"], mc["chapters"]))
 
 async def on_mc_done(update, ctx):
-    q = update.callback_query; await q.answer(); mc = ctx.user_data.get("mc")
-    if not mc: return
-    if not mc["selected"]: await q.answer("حداقل یک فصل انتخاب کنید.", show_alert=True); return
-    indices = sorted(mc["selected"]); ref = "mc" + ",".join(str(i) for i in indices)
-    kb = build_mode_keyboard(mc["subj_key"], mc["grade"], ref)
-    kb.inline_keyboard.append([InlineKeyboardButton("🔙 بازگشت", callback_data=f"subj:{mc['subj_key']}:{mc['grade']}")])
-    await q.edit_message_text(f"فصل‌های انتخاب‌شده: {len(indices)}\nچه محتوایی بسازیم؟", reply_markup=kb)
-
+    q = update.callback_query
+    await q.answer()
+    mc = ctx.user_data.get("mc")
+    if not mc:
+        return
+    if not mc["selected"]:
+        await q.answer("حداقل یک فصل انتخاب کنید.", show_alert=True)
+        return
+    indices = sorted(mc["selected"])
+    ref = "mc" + ",".join(str(i) for i in indices)
+    kb = build_mode_keyboard(
+        mc["subj_key"], mc["grade"], ref,
+        back_cb=f"subj:{mc['subj_key']}:{mc['grade']}"
+    )
+    await q.edit_message_text(
+        f"فصل‌های انتخاب‌شده: {len(indices)}\nچه محتوایی بسازیم؟",
+        reply_markup=kb
+    )
 # Admin
 async def admin_cmd(update, ctx):
     if not is_admin(update.effective_user.id): await update.message.reply_text("⛔ فقط مدیر."); return

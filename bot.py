@@ -35,8 +35,8 @@ GRADE_NAMES = {
     4: "پایه چهارم دبستان", 5: "پایه پنجم دبستان", 6: "پایه ششم دبستان",
 }
 GRADE_SUBJECTS = {
-    1: ["math", "farsi", "science"],
-    2: ["math", "farsi", "science"],
+    1: ["math", "farsi"],
+    2: ["math", "farsi"],
     3: ["math", "farsi", "science", "social"],
     4: ["math", "farsi", "science", "social"],
     5: ["math", "farsi", "science", "social"],

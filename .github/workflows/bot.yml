@@ -7,7 +7,7 @@ on:
     - cron: '0 */6 * * *'
 
 concurrency:
-  group: telegram-bot
+  group: telegram-bot-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -15,7 +15,19 @@ permissions:
   actions: write
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validate Python syntax
+        run: python -m py_compile bot.py game_engine.py build_cache.py
+
   run-bot:
+    if: github.ref == 'refs/heads/main'
+    needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:

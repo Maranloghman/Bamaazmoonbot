@@ -34,7 +34,12 @@ def generate_descriptive_assessment(grade, subject, topic, evidence, call_ai, pa
     level = str(data.get("level", "")).strip()
     if level not in LEVELS and level != "شواهد ناکافی":
         raise ValueError("سطح توصیفی تولیدشده معتبر نیست.")
-    clean_list = lambda key: [str(x).strip()[:400] for x in data.get(key, []) if str(x).strip()][:6]
+    def clean_list(key):
+        values = data.get(key, [])
+        if not isinstance(values, list):
+            return []
+        return [str(x).strip()[:400] for x in values if str(x).strip()][:6]
+
     result = {
         "level": level,
         "strengths": clean_list("strengths"),

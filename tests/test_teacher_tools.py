@@ -67,7 +67,7 @@ class TeacherToolsTests(unittest.TestCase):
                 self.item("دریا و درخت در متن چه هستند؟", "دریا و درخت", sight),
                 self.item("واژه غایب در پایان متن به چه کسی اشاره دارد؟", "غایب", waiting),
             ],
-            "homework": self.item("یک جمله از متن را انتخاب کن و آن را توضیح بده.", "بوی گل‌ها", scent),
+            "homework": self.item("یک جمله درباره بوی نرگس از متن انتخاب کن و آن را توضیح بده.", "بوی گل‌ها", scent),
             "materials": ["کتاب فارسی", "تخته و ماژیک"],
             "duration": "۴۵ دقیقه"
         }

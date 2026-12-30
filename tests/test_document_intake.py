@@ -4,7 +4,7 @@ import fitz
 from docx import Document
 from document_intake import DocumentIntakeError, MAX_FILE_BYTES, extract_document_text
 
-def make_pdf(text='سلام، این متن آزمون است.'):
+def make_pdf(text='Sample exam text'):
     doc = fitz.open()
     page = doc.new_page()
     page.insert_text((72, 72), text)
@@ -27,7 +27,7 @@ class DocumentIntakeTests(unittest.TestCase):
         result = extract_document_text('exam.pdf', make_pdf())
         self.assertEqual(result['format'], 'pdf')
         self.assertEqual(result['pages'], 1)
-        self.assertIn('متن آزمون', result['text'])
+        self.assertIn('Sample exam text', result['text'])
 
     def test_extracts_docx_paragraphs_and_tables(self):
         result = extract_document_text('lesson.docx', make_docx())

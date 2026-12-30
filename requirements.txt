@@ -8,3 +8,4 @@ arabic-reshaper
 python-bidi
 matplotlib
 pillow
+python-docx

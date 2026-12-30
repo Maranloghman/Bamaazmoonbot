@@ -51,3 +51,21 @@ def remaining_question_type_quotas(targets, accepted):
         kind: max(0, targets[kind] - accepted.get(kind, 0))
         for kind in targets
     }
+
+
+def parse_requested_count(value, maximum, label="سوال"):
+    """Parse a positive whole-number request without silently truncating floats or bools."""
+    if type(value) is int:
+        requested = value
+    elif isinstance(value, str):
+        normalized = value.translate(str.maketrans(
+            "۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"
+        )).strip()
+        if not re.fullmatch(r"\d+", normalized):
+            raise ValueError(f"تعداد {label} درخواستی معتبر نیست.")
+        requested = int(normalized)
+    else:
+        raise ValueError(f"تعداد {label} درخواستی معتبر نیست.")
+    if requested < 1 or requested > maximum:
+        raise ValueError(f"تعداد {label} باید بین ۱ تا {maximum} باشد.")
+    return requested

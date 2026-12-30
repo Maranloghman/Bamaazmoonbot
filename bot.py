@@ -12,7 +12,7 @@ from telegram.ext import ApplicationBuilder, CommandHandler, CallbackQueryHandle
 from game_engine import generate_game_package, create_game_html as create_adventure_game_html
 from teacher_tools import generate_teacher_material, create_teacher_material_html
 from assessment_tools import generate_descriptive_assessment, create_assessment_html
-from question_validation import (is_supported_question_type, has_distinct_options, is_answer_index, is_true_false_answer, question_type_quotas, remaining_question_type_quotas)
+from question_validation import (is_supported_question_type, has_distinct_options, is_answer_index, is_true_false_answer, question_type_quotas, remaining_question_type_quotas, parse_requested_count)
 from document_intake import (extract_document_text, DocumentIntakeError,
                               is_upload_session_expired, validate_upload_size)
 
@@ -511,14 +511,16 @@ def _difficulty_rubric(difficulty):
             "به استدلال کوتاه نیاز داشته باشد؛ نه صرفاً حفظی و نه فراتر از سطح کتاب باشد.")
 
 def generate_questions_mixed(grade, book_title, title, text, n, difficulty, qtype_mode):
-    try:
-        requested = int(n)
-    except (TypeError, ValueError):
-        raise ValueError("تعداد سوال درخواستی معتبر نیست.")
-    if requested < 1 or requested > 50:
-        raise ValueError("تعداد سوال باید بین ۱ تا ۵۰ باشد.")
-
-    snippet = str(text or "")[:7000]
+    requested = parse_requested_count(n, 50, "سوال")
+    if type(grade) is not int or grade not in GRADE_NAMES:
+        raise ValueError("پایه تحصیلی باید یکی از پایه‌های اول تا ششم باشد.")
+    if not str(book_title or "").strip() or not str(title or "").strip():
+        raise ValueError("نام کتاب و مبحث باید مشخص باشد.")
+    snippet = str(text or "").strip()[:7000]
+    if not snippet:
+        raise ValueError("متن منبع برای طراحی سوال خالی است.")
+    if difficulty not in ("e", "m", "h", "easy", "hard", "آسان", "متوسط", "دشوار"):
+        raise ValueError("سطح دشواری انتخاب‌شده معتبر نیست.")
     diff_label, diff_rubric = _difficulty_rubric(difficulty)
     diff_display = DIFF_LABELS.get(difficulty, diff_label)
     type_labels = {
@@ -529,7 +531,7 @@ def generate_questions_mixed(grade, book_title, title, text, n, difficulty, qtyp
         "mix": "ترکیبی متوازن از mcq، tf، blank و short؛ تا حد امکان از هر چهار نوع استفاده کن."
     }
     if qtype_mode not in type_labels:
-        qtype_mode = "mix"
+        raise ValueError("نوع سوال انتخاب‌شده پشتیبانی نمی‌شود.")
 
     collected = []
     seen = set()
@@ -631,14 +633,16 @@ def _worksheet_exercise_identity(item):
     return re.sub(r"\s+", " ", normalized)
 
 def generate_worksheet_data(grade, book_title, title, text, n, difficulty):
-    try:
-        requested = int(n)
-    except (TypeError, ValueError):
-        raise ValueError("تعداد تمرین درخواستی معتبر نیست.")
-    if requested < 1 or requested > 30:
-        raise ValueError("تعداد تمرین باید بین ۱ تا ۳۰ باشد.")
-
-    snippet = str(text or "")[:7000]
+    requested = parse_requested_count(n, 30, "تمرین")
+    if type(grade) is not int or grade not in GRADE_NAMES:
+        raise ValueError("پایه تحصیلی باید یکی از پایه‌های اول تا ششم باشد.")
+    if not str(book_title or "").strip() or not str(title or "").strip():
+        raise ValueError("نام کتاب و مبحث باید مشخص باشد.")
+    snippet = str(text or "").strip()[:7000]
+    if not snippet:
+        raise ValueError("متن منبع برای طراحی کاربرگ خالی است.")
+    if difficulty not in ("e", "m", "h", "easy", "hard", "آسان", "متوسط", "دشوار"):
+        raise ValueError("سطح دشواری انتخاب‌شده معتبر نیست.")
     diff_label, diff_rubric = _difficulty_rubric(difficulty)
     collected = []
     seen = set()

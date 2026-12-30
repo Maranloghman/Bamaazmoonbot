@@ -98,7 +98,7 @@ _PEDAGOGICAL_TOKENS = {
 
 def _meaningful_tokens(value):
     result = set()
-    suffixes = ("ترین", "های", "ها", "تر", "ان", "ات", "یی", "ی", "مان", "تان", "ش")
+    suffixes = ("ترین", "های", "ها", "تر", "ان", "ات", "یی", "ی", "مان", "تان")
     for token in _normalized_match_text(value).split():
         if len(token) < 3:
             continue

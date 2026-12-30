@@ -294,9 +294,15 @@ def register_fonts():
     FONTS_REGISTERED = True
 
 def main_menu_keyboard(uid):
-    rows = [[KeyboardButton("📚 انتخاب کتاب و فصل"), KeyboardButton("🔢 محتوای یک صفحه خاص")],
-            [KeyboardButton("🏠 منوی اصلی"), KeyboardButton("ℹ️ راهنما")]]
-    if is_admin(uid): rows.append([KeyboardButton("🛠 پنل مدیریت")])
+    rows = [
+        [KeyboardButton("📝 طراحی آزمون"), KeyboardButton("📚 طرح درس")],
+        [KeyboardButton("💡 محتوای آموزشی"), KeyboardButton("🧩 طراحی کاربرگ")],
+        [KeyboardButton("🎮 بازی و فعالیت"), KeyboardButton("📊 ارزشیابی توصیفی")],
+        [KeyboardButton("🔢 محتوای صفحه خاص"), KeyboardButton("ℹ️ راهنما")],
+    ]
+    if is_admin(uid):
+        rows.append([KeyboardButton("🛠 ابزارها و مدیریت")])
+    rows.append([KeyboardButton("🏠 منوی اصلی")])
     return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
 def load_books_index():
@@ -1079,24 +1085,33 @@ def tg_math_text(text):
     return to_fa_digits(s)
 
 # --- Menus ---
-def build_mode_keyboard(subj_key, grade, ref, back_cb=None):
-    rows = [
-        [InlineKeyboardButton("🎮 بازی تعاملی", callback_data=f"mode:game:{subj_key}:{grade}:{ref}")],
-        [InlineKeyboardButton("📝 آزمون تعاملی در تلگرام", callback_data=f"mode:tg:{subj_key}:{grade}:{ref}")],
-        [InlineKeyboardButton("📄 نمونه سوال", callback_data=f"mode:pdf:{subj_key}:{grade}:{ref}")],
-        [InlineKeyboardButton("📘 خلاصه", callback_data=f"mode:sum:{subj_key}:{grade}:{ref}")],
-        [InlineKeyboardButton("📚 طرح درس", callback_data=f"mode:lesson:{subj_key}:{grade}:{ref}")],
-        [InlineKeyboardButton("💡 محتوای آموزشی", callback_data=f"mode:content:{subj_key}:{grade}:{ref}")],
-        [InlineKeyboardButton("📝 طراحی کاربرگ", callback_data=f"mode:worksheet:{subj_key}:{grade}:{ref}")],
-    ]
+def build_mode_keyboard(subj_key, grade, ref, back_cb=None, section=None):
+    modes = {
+        "game": ("🎮 بازی تعاملی", "game"),
+        "tg": ("📝 آزمون تعاملی در تلگرام", "tg"),
+        "pdf": ("📄 نمونه سوال", "pdf"),
+        "sum": ("📘 خلاصه", "sum"),
+        "lesson": ("📚 طرح درس", "lesson"),
+        "content": ("💡 محتوای آموزشی", "content"),
+        "worksheet": ("📝 طراحی کاربرگ", "worksheet"),
+    }
+    section_modes = {
+        "quiz": ("tg", "pdf"),
+        "lesson": ("lesson",),
+        "content": ("sum", "content"),
+        "worksheet": ("worksheet",),
+        "game": ("game",),
+    }
+    selected = section_modes.get(section, tuple(modes))
+    rows = [[InlineKeyboardButton(modes[key][0], callback_data=f"mode:{modes[key][1]}:{subj_key}:{grade}:{ref}")]
+            for key in selected]
     if back_cb:
         rows.append([InlineKeyboardButton("🔙 بازگشت", callback_data=back_cb)])
     return InlineKeyboardMarkup(rows)
 
 async def start(update, ctx):
     ctx.user_data.clear()
-    await update.message.reply_text("🌟 به ربات طراحی سوال هوشمند خوش آمدید\n\nاز منوی پایین صفحه انتخاب کنید:", reply_markup=main_menu_keyboard(update.effective_user.id))
-    await update.message.reply_text("برای شروع سریع:", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("ورود به ربات", callback_data="enter")]]))
+    await update.message.reply_text("🌟 به باما آزمون؛ دستیار آموزشی معلم ابتدایی خوش آمدید.\n\nاز منوی پایین، ابزار موردنیاز کلاس را انتخاب کنید:", reply_markup=main_menu_keyboard(update.effective_user.id))
 
 async def menu_home(update, ctx):
     ctx.user_data.clear()
@@ -1120,8 +1135,15 @@ async def menu_page(update, ctx):
 
 async def menu_help(update, ctx):
     ctx.user_data.clear()
-    txt = "ℹ️ راهنما:\n• انتخاب کتاب و فصل\n• محتوای یک صفحه خاص\n• برای هر فصل/صفحه: بازی تعاملی، آزمون تلگرامی، نمونه سوال، خلاصه، طراحی کاربرگ\n• در لیست فصل‌ها: آزمون از چند فصل"
+    txt = "ℹ️ راهنمای دستیار معلم:\n• ابتدا یکی از ابزارهای منوی اصلی را انتخاب کنید.\n• پایه، درس و فصل را مشخص کنید تا خروجی متناسب با کتاب تولید شود.\n• طرح درس، محتوای آموزشی، کاربرگ، بازی و آزمون از مسیرهای جداگانه در دسترس‌اند.\n• ارزشیابی توصیفی در مرحله توسعه بعدی فعال خواهد شد.\n• برای انتخاب صفحه مشخص، گزینه محتوای صفحه خاص را بزنید."
     await update.message.reply_text(txt, reply_markup=main_menu_keyboard(update.effective_user.id))
+
+async def on_home(update, ctx):
+    q = update.callback_query
+    await q.answer()
+    ctx.user_data.clear()
+    await q.delete_message()
+    await q.message.reply_text("🏠 منوی اصلی دستیار معلم", reply_markup=main_menu_keyboard(q.from_user.id))
 
 async def on_enter(update, ctx):
     q = update.callback_query; await q.answer()
@@ -1162,13 +1184,13 @@ async def on_chapter(update, ctx):
     grade = int(grade_str)
     idx = int(idx_str)
     ref = f"c{idx}"
-    kb = build_mode_keyboard(subj_key, grade, ref, back_cb=f"subj:{subj_key}:{grade}")
+    kb = build_mode_keyboard(subj_key, grade, ref, back_cb=f"subj:{subj_key}:{grade}", section=ctx.user_data.get("section"))
     await q.edit_message_text("چه نوع محتوایی می‌خواهید؟", reply_markup=kb)
 async def show_mode_keyboard_again(update, ctx):
     q = update.callback_query; await q.answer()
     _, subj_key, grade_str, ref = q.data.split(":")
     grade = int(grade_str)
-    kb = build_mode_keyboard(subj_key, grade, ref)
+    kb = build_mode_keyboard(subj_key, grade, ref, section=ctx.user_data.get("section"))
     await q.edit_message_text("چه نوع محتوایی می‌خواهید؟", reply_markup=kb)
 
 async def on_mode_choice(update, ctx):
@@ -1563,10 +1585,26 @@ def trigger_github_cache_workflow():
 async def on_text_general(update, ctx):
     text = (update.message.text or "").strip()
     if "منوی اصلی" in text: ctx.user_data.pop("awaiting_tg_answer", None); await menu_home(update, ctx); return
-    if "انتخاب کتاب" in text: ctx.user_data.pop("awaiting_tg_answer", None); await menu_books(update, ctx); return
-    if "صفحه خاص" in text: ctx.user_data.pop("awaiting_tg_answer", None); await menu_page(update, ctx); return
+    section_routes = {
+        "طراحی آزمون": "quiz",
+        "طرح درس": "lesson",
+        "محتوای آموزشی": "content",
+        "طراحی کاربرگ": "worksheet",
+        "بازی و فعالیت": "game",
+    }
+    for label, section in section_routes.items():
+        if label in text:
+            await menu_books(update, ctx)
+            ctx.user_data["section"] = section
+            return
+    if "ارزشیابی توصیفی" in text:
+        await update.message.reply_text("📊 بخش ارزشیابی توصیفی در مرحله بعدی توسعه فعال می‌شود.", reply_markup=main_menu_keyboard(update.effective_user.id)); return
+    if "صفحه خاص" in text: await menu_page(update, ctx); return
     if "راهنما" in text: await menu_help(update, ctx); return
-    if "پنل مدیریت" in text: await admin_cmd(update, ctx); return
+    if "ابزارها و مدیریت" in text or "پنل مدیریت" in text:
+        if is_admin(update.effective_user.id): await admin_cmd(update, ctx)
+        else: await update.message.reply_text("این بخش فقط برای مدیر فعال است.")
+        return
     if ctx.user_data.get("awaiting_page"): await on_page_text(update, ctx); return
     if ctx.user_data.get("awaiting_tg_answer") and ctx.user_data.get("iq"):
         sess = ctx.user_data["iq"]; info = ctx.user_data["awaiting_tg_answer"]; idx = info["q_idx"]; qs = sess["qs"]
@@ -1603,6 +1641,7 @@ def main():
     app = ApplicationBuilder().token(BOT_TOKEN).build(); app.add_error_handler(error_handler)
     app.add_handler(CommandHandler("start", start)); app.add_handler(CommandHandler("admin", admin_cmd))
     app.add_handler(CallbackQueryHandler(on_enter, pattern=r"^enter$"))
+    app.add_handler(CallbackQueryHandler(on_home, pattern=r"^home$"))
     app.add_handler(CallbackQueryHandler(on_grade, pattern=r"^grade:"))
     app.add_handler(CallbackQueryHandler(on_subject, pattern=r"^subj:"))
     app.add_handler(CallbackQueryHandler(on_chapter, pattern=r"^ch:"))

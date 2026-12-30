@@ -48,26 +48,26 @@ class TeacherToolsTests(unittest.TestCase):
             },
             "objectives": [
                 self.item("دانش‌آموز صدای باران را از متن پیدا می‌کند.", "صدای طبیعت", sound),
-                self.item("دانش‌آموز عناصر دیدنی متن را نام می‌برد.", "دریا و درخت", sight),
-                self.item("دانش‌آموز مفهوم غایب را با استناد به متن توضیح می‌دهد.", "غایب", waiting),
+                self.item("دانش‌آموز دریا و درخت را از متن نام می‌برد.", "دریا و درخت", sight),
+                self.item("دانش‌آموز واژه غایب را از متن توضیح می‌دهد.", "غایب", waiting),
             ],
             "prerequisites": ["توانایی خواندن جمله‌های کوتاه"],
             "engage": self.item("معلم از دانش‌آموز می‌خواهد صداهای توصیف‌شده در متن را پیدا کند.", "صدای طبیعت", sound),
             "steps": [
                 self.item("دانش‌آموز بند مربوط به صداها را می‌خواند.", "صدای طبیعت", sound),
-                self.item("دانش‌آموز دیدنی‌های متن را مشخص می‌کند.", "دریا و درخت", sight),
+                self.item("دانش‌آموز دریا و درخت را در متن پیدا می‌کند.", "دریا و درخت", sight),
                 self.item("کلاس درباره واژه غایب و پیام پایانی گفت‌وگو می‌کند.", "غایب", waiting),
             ],
             "activities": [
-                self.item("گروه‌ها صداها، دیدنی‌ها و بوهای آمده در متن را در سه ستون دسته‌بندی می‌کنند.", "صدای طبیعت", sound),
-                self.item("دانش‌آموزان با شاهدی از متن پیام مربوط به غایب را توضیح می‌دهند.", "غایب", waiting),
+                self.item("گروه‌ها صدا، دریا و درخت، و بوهای متن را در جدول ثبت می‌کنند.", "صدای طبیعت", sound),
+                self.item("دانش‌آموزان پیام متن درباره غایب را با جمله‌ای از متن توضیح می‌دهند.", "غایب", waiting),
             ],
             "assessment": [
-                self.item("دو صدای آمده در متن را نام ببر.", "صدای طبیعت", sound),
-                self.item("نویسنده چه چیزهایی را می‌بیند؟", "دریا و درخت", sight),
+                self.item("دو صدای متن را نام ببر.", "صدای طبیعت", sound),
+                self.item("دریا و درخت در متن چه هستند؟", "دریا و درخت", sight),
                 self.item("واژه غایب در پایان متن به چه کسی اشاره دارد؟", "غایب", waiting),
             ],
-            "homework": self.item("یک جمله از متن را انتخاب کن و مفهوم آن را با زبان خود توضیح بده.", "بوی گل‌ها", scent),
+            "homework": self.item("یک جمله از متن را انتخاب کن و آن را توضیح بده.", "بوی گل‌ها", scent),
             "materials": ["کتاب فارسی", "تخته و ماژیک"],
             "duration": "۴۵ دقیقه"
         }
@@ -100,6 +100,16 @@ class TeacherToolsTests(unittest.TestCase):
         payload = self.lesson_payload()
         payload["activities"][0]["evidence"] = "بوی رز و لاله را با هم مقایسه می‌کنیم."
         with self.assertRaisesRegex(ValueError, "عیناً در متن منبع پیدا نشد"):
+            self.generate("lesson", payload)
+
+    def test_rejects_new_objects_even_when_item_mentions_a_real_lesson_word(self):
+        payload = self.lesson_payload()
+        payload["activities"][0] = self.item(
+            "دانش‌آموز بوی نرگس را با رز و لاله مقایسه می‌کند.",
+            "بوی گل‌ها",
+            "بوی نرگس و یاس و نان برشته را حس می‌کنم.",
+        )
+        with self.assertRaisesRegex(ValueError, "خارج از متن منبع"):
             self.generate("lesson", payload)
 
     def test_rejects_plan_that_covers_only_one_core_concept(self):

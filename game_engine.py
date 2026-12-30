@@ -116,6 +116,8 @@ def generate_game_package(grade, subject, chapter, source_text, call_ai, parse_j
                 raise ValueError("معمای مرحله پاسخ یا راهنما ندارد.")
             item.update({"clue": clue, "answer": answer})
         clean_missions.append(item)
+    if len({mission["type"] for mission in clean_missions}) < 3:
+        raise ValueError("بازی باید دست‌کم از ۳ نوع فعالیت متفاوت تشکیل شود.")
     return {
         "story_title": _clean(data.get("story_title"), 100) or "ماجراجویی دانایی",
         "guide": _clean(data.get("guide"), 50) or "همراه دانا",

@@ -1,4 +1,4 @@
-import os, re, json, gzip, html, ast, time, asyncio, requests, fitz
+import os, re, json, gzip, html, ast, time, asyncio, threading, requests, fitz
 import google.generativeai as genai
 import arabic_reshaper
 from bidi.algorithm import get_display
@@ -10,6 +10,8 @@ from reportlab.pdfbase.ttfonts import TTFont
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton
 from telegram.ext import ApplicationBuilder, CommandHandler, CallbackQueryHandler, MessageHandler, filters, ContextTypes
 from game_engine import generate_game_package, create_game_html as create_adventure_game_html
+from teacher_tools import generate_teacher_material, create_teacher_material_html
+from assessment_tools import generate_descriptive_assessment, create_assessment_html
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
@@ -35,19 +37,28 @@ GRADE_NAMES = {
     4: "پایه چهارم دبستان", 5: "پایه پنجم دبستان", 6: "پایه ششم دبستان",
 }
 GRADE_SUBJECTS = {
-    1: ["math", "farsi", "science"],
-    2: ["math", "farsi", "science"],
-    3: ["math", "farsi", "science", "social"],
-    4: ["math", "farsi", "science", "social"],
-    5: ["math", "farsi", "science", "social"],
-    6: ["math", "farsi", "science", "social"],
+    1: ["math", "farsi", "iq"],
+    2: ["math", "farsi", "iq"],
+    3: ["math", "farsi", "science", "social", "iq"],
+    4: ["math", "farsi", "science", "social", "iq"],
+    5: ["math", "farsi", "science", "social", "iq"],
+    6: ["math", "farsi", "science", "social", "iq"],
 }
 SUBJECTS = {
     "math": {"label": "ریاضی"},
     "farsi": {"label": "فارسی"},
     "science": {"label": "علوم"},
     "social": {"label": "تعلیمات اجتماعی"},
+    "iq": {"label": "هوش و استعداد تحلیلی"},
 }
+IQ_TOPICS = {
+    "patterns": {"title": "الگوهای عددی و تصویری", "text": "تمرین‌های تشخیص قاعده و ادامه الگوهای عددی، شکلی و ترتیبی. از ساده به دشوار پیش برو و از محتوای متناسب با پایه استفاده کن."},
+    "logic": {"title": "منطق و استدلال", "text": "تمرین‌های استدلال منطقی، رابطه‌یابی، نتیجه‌گیری از چند گزاره و حل مسئله‌های کوتاه متناسب با پایه."},
+    "spatial": {"title": "تجسم فضایی", "text": "تمرین‌های تجسم فضایی، جهت‌یابی، چرخش ذهنی شکل‌ها، تشخیص قطعه‌ی گمشده و رابطه‌ی میان شکل‌ها متناسب با پایه."},
+    "verbal": {"title": "هوش کلامی و رابطه واژه‌ها", "text": "تمرین‌های رابطه‌ی واژه‌ها، طبقه‌بندی معنایی، شباهت و تفاوت، واژه‌ی نامرتبط و استدلال کلامی متناسب با پایه."},
+    "attention": {"title": "دقت و تمرکز", "text": "تمرین‌های توجه انتخابی، یافتن تفاوت‌ها، تشخیص جزئیات، جست‌وجوی دیداری و تمرکز متناسب با پایه."},
+}
+
 DIFF_LABELS = {"e": "آسان", "m": "متوسط", "h": "دشوار"}
 DIFF_DESC = {"e": "سوالات پایه و مستقیم", "m": "سوالات چندمرحله‌ای و کاربردی", "h": "سوالات چالشی و ترکیبی"}
 QTYPE_LABELS = {
@@ -57,6 +68,7 @@ QTYPE_LABELS = {
 MODE_LABELS = {
     "game": "بازی تعاملی", "tg": "آزمون تعاملی در تلگرام",
     "pdf": "نمونه سوال", "sum": "خلاصه", "worksheet": "طراحی کاربرگ",
+    "lesson": "طرح درس", "content": "محتوای آموزشی",
 }
 
 BOOKS_INDEX = None
@@ -65,6 +77,7 @@ FONTS_REGISTERED = False
 RUNTIME_SETTINGS = {"school_name": "آموزشگاه"}
 AI_CACHE = {}
 LAST_AI_CALL = 0.0
+AI_CALL_LOCK = threading.Lock()
 FONT_REG = "cache/Vazirmatn-Regular.ttf"
 FONT_BOLD = "cache/Vazirmatn-Bold.ttf"
 
@@ -291,9 +304,15 @@ def register_fonts():
     FONTS_REGISTERED = True
 
 def main_menu_keyboard(uid):
-    rows = [[KeyboardButton("📚 انتخاب کتاب و فصل"), KeyboardButton("🔢 محتوای یک صفحه خاص")],
-            [KeyboardButton("🏠 منوی اصلی"), KeyboardButton("ℹ️ راهنما")]]
-    if is_admin(uid): rows.append([KeyboardButton("🛠 پنل مدیریت")])
+    rows = [
+        [KeyboardButton("📝 طراحی آزمون"), KeyboardButton("📚 طرح درس")],
+        [KeyboardButton("💡 محتوای آموزشی"), KeyboardButton("🧩 طراحی کاربرگ")],
+        [KeyboardButton("🎮 بازی و فعالیت"), KeyboardButton("📊 ارزشیابی توصیفی")],
+        [KeyboardButton("🔢 محتوای صفحه خاص"), KeyboardButton("ℹ️ راهنما")],
+    ]
+    if is_admin(uid):
+        rows.append([KeyboardButton("🛠 ابزارها و مدیریت")])
+    rows.append([KeyboardButton("🏠 منوی اصلی")])
     return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
 def load_books_index():
@@ -327,6 +346,12 @@ def get_book_data(book_id):
     return {"chapters": data.get("chapters", []), "pages": data.get("pages", [])}
 
 def get_ref_content(subj_key, grade, ref):
+    if subj_key == "iq" and ref.startswith("iq:"):
+        topic_key = ref.split(":", 1)[1]
+        topic = IQ_TOPICS.get(topic_key)
+        if not topic:
+            raise Exception("حوزه هوش معتبر نیست.")
+        return {"title": topic["title"], "text": topic["text"]}
     book_id = find_book_id(grade, subj_key)
     if not book_id: raise Exception("کتاب در کش پیدا نشد.")
     data = get_book_data(book_id)
@@ -391,8 +416,16 @@ def call_groq(prompt, json_mode=False):
             if r.status_code == 200:
                 txt = r.json()["choices"][0]["message"]["content"].strip()
                 if txt: return txt
-            else: print("Groq error:", model_name, r.status_code, r.text[:200])
-        except Exception as e: print("Groq exception:", e)
+            else:
+                print("Groq error:", model_name, r.status_code, r.text[:200])
+                if r.status_code in (401, 403):
+                    raise RuntimeError(f"دسترسی Groq رد شد (HTTP {r.status_code}). کلید API و مجوز حساب را بررسی کنید.")
+                if r.status_code == 429:
+                    raise RuntimeError("محدودیت نرخ یا سهمیه Groq فعال شده است؛ بعداً دوباره تلاش کنید.")
+        except RuntimeError:
+            raise
+        except Exception as e:
+            print("Groq exception:", e)
     raise Exception("Groq هم جواب نداد")
 
 def call_gemini_once(prompt, json_mode=False):
@@ -412,15 +445,20 @@ def call_gemini_once(prompt, json_mode=False):
 def call_ai(prompt, json_mode=False):
     global LAST_AI_CALL
     cache_key = str(hash(prompt))
-    if cache_key in AI_CACHE: return AI_CACHE[cache_key]
-    now = time.time(); wait_s = 3 - (now - LAST_AI_CALL)
-    if wait_s > 0: time.sleep(wait_s)
-    LAST_AI_CALL = time.time()
-    try:
-        txt = call_gemini_once(prompt, json_mode=json_mode); AI_CACHE[cache_key] = txt; return txt
-    except Exception as e:
-        print("Gemini failed, switching to Groq...", str(e)[:150])
-        txt = call_groq(prompt, json_mode=json_mode); AI_CACHE[cache_key] = txt; return txt
+    with AI_CALL_LOCK:
+        if cache_key in AI_CACHE:
+            return AI_CACHE[cache_key]
+        wait_s = 3 - (time.time() - LAST_AI_CALL)
+        if wait_s > 0:
+            time.sleep(wait_s)
+        LAST_AI_CALL = time.time()
+        try:
+            txt = call_gemini_once(prompt, json_mode=json_mode)
+        except Exception as e:
+            print("Gemini failed, switching to Groq...", str(e)[:150])
+            txt = call_groq(prompt, json_mode=json_mode)
+        AI_CACHE[cache_key] = txt
+        return txt
 
 def normalize_question_item(q):
     if not isinstance(q, dict): return None
@@ -1063,22 +1101,33 @@ def tg_math_text(text):
     return to_fa_digits(s)
 
 # --- Menus ---
-def build_mode_keyboard(subj_key, grade, ref, back_cb=None):
-    rows = [
-        [InlineKeyboardButton("🎮 بازی تعاملی", callback_data=f"mode:game:{subj_key}:{grade}:{ref}")],
-        [InlineKeyboardButton("📝 آزمون تعاملی در تلگرام", callback_data=f"mode:tg:{subj_key}:{grade}:{ref}")],
-        [InlineKeyboardButton("📄 نمونه سوال", callback_data=f"mode:pdf:{subj_key}:{grade}:{ref}")],
-        [InlineKeyboardButton("📘 خلاصه", callback_data=f"mode:sum:{subj_key}:{grade}:{ref}")],
-        [InlineKeyboardButton("📝 طراحی کاربرگ", callback_data=f"mode:worksheet:{subj_key}:{grade}:{ref}")],
-    ]
+def build_mode_keyboard(subj_key, grade, ref, back_cb=None, section=None):
+    modes = {
+        "game": ("🎮 بازی تعاملی", "game"),
+        "tg": ("📝 آزمون تعاملی در تلگرام", "tg"),
+        "pdf": ("📄 نمونه سوال", "pdf"),
+        "sum": ("📘 خلاصه", "sum"),
+        "lesson": ("📚 طرح درس", "lesson"),
+        "content": ("💡 محتوای آموزشی", "content"),
+        "worksheet": ("📝 طراحی کاربرگ", "worksheet"),
+    }
+    section_modes = {
+        "quiz": ("tg", "pdf"),
+        "lesson": ("lesson",),
+        "content": ("sum", "content"),
+        "worksheet": ("worksheet",),
+        "game": ("game",),
+    }
+    selected = section_modes.get(section, tuple(modes))
+    rows = [[InlineKeyboardButton(modes[key][0], callback_data=f"mode:{modes[key][1]}:{subj_key}:{grade}:{ref}")]
+            for key in selected]
     if back_cb:
         rows.append([InlineKeyboardButton("🔙 بازگشت", callback_data=back_cb)])
     return InlineKeyboardMarkup(rows)
 
 async def start(update, ctx):
     ctx.user_data.clear()
-    await update.message.reply_text("🌟 به ربات طراحی سوال هوشمند خوش آمدید\n\nاز منوی پایین صفحه انتخاب کنید:", reply_markup=main_menu_keyboard(update.effective_user.id))
-    await update.message.reply_text("برای شروع سریع:", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("ورود به ربات", callback_data="enter")]]))
+    await update.message.reply_text("🌟 به باما آزمون؛ دستیار آموزشی معلم ابتدایی خوش آمدید.\n\nاز منوی پایین، ابزار موردنیاز کلاس را انتخاب کنید:", reply_markup=main_menu_keyboard(update.effective_user.id))
 
 async def menu_home(update, ctx):
     ctx.user_data.clear()
@@ -1102,8 +1151,15 @@ async def menu_page(update, ctx):
 
 async def menu_help(update, ctx):
     ctx.user_data.clear()
-    txt = "ℹ️ راهنما:\n• انتخاب کتاب و فصل\n• محتوای یک صفحه خاص\n• برای هر فصل/صفحه: بازی تعاملی، آزمون تلگرامی، نمونه سوال، خلاصه، طراحی کاربرگ\n• در لیست فصل‌ها: آزمون از چند فصل"
+    txt = "ℹ️ راهنمای دستیار معلم:\n• ابتدا یکی از ابزارهای منوی اصلی را انتخاب کنید.\n• پایه، درس و فصل را مشخص کنید تا خروجی متناسب با کتاب تولید شود.\n• طرح درس، محتوای آموزشی، کاربرگ، بازی و آزمون از مسیرهای جداگانه در دسترس‌اند.\n• ارزشیابی توصیفی در مرحله توسعه بعدی فعال خواهد شد.\n• برای انتخاب صفحه مشخص، گزینه محتوای صفحه خاص را بزنید."
     await update.message.reply_text(txt, reply_markup=main_menu_keyboard(update.effective_user.id))
+
+async def on_home(update, ctx):
+    q = update.callback_query
+    await q.answer()
+    ctx.user_data.clear()
+    await q.delete_message()
+    await ctx.bot.send_message(chat_id=q.message.chat_id, text="🏠 منوی اصلی دستیار معلم", reply_markup=main_menu_keyboard(q.from_user.id))
 
 async def on_enter(update, ctx):
     q = update.callback_query; await q.answer()
@@ -1126,6 +1182,18 @@ async def on_subject(update, ctx):
     q = update.callback_query; await q.answer()
     _, subj_key, grade_str = q.data.split(":")
     grade = int(grade_str); subj_label = SUBJECTS[subj_key]["label"]
+    if subj_key == "iq":
+        topics = [
+            ("patterns", "🔢 الگوهای عددی و تصویری"),
+            ("logic", "🧠 منطق و استدلال"),
+            ("spatial", "🧩 تجسم فضایی"),
+            ("verbal", "🔤 هوش کلامی"),
+            ("attention", "👀 دقت و تمرکز"),
+        ]
+        kb = [[InlineKeyboardButton(label, callback_data=f"iqtopic:{grade}:{key}")] for key, label in topics]
+        kb.append([InlineKeyboardButton("🔙 بازگشت", callback_data=f"grade:{grade}")])
+        await q.edit_message_text(f"🧠 حوزه هوش {GRADE_NAMES[grade]} را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb))
+        return
     await q.edit_message_text(f"در حال آماده‌سازی {subj_label} {GRADE_NAMES[grade]}... ⏳")
     book_id = await asyncio.to_thread(find_book_id, grade, subj_key)
     if not book_id:
@@ -1134,9 +1202,22 @@ async def on_subject(update, ctx):
     if not chapters:
         await q.edit_message_text("فصلی پیدا نشد.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data=f"grade:{grade}")]])); return
     kb = [[InlineKeyboardButton(ch["title"], callback_data=f"ch:{subj_key}:{grade}:{i}")] for i, ch in enumerate(chapters)]
-    kb.append([InlineKeyboardButton("📚 آزمون از چند فصل", callback_data=f"mcstart:{subj_key}:{grade}")])
+    if ctx.user_data.get("section") in (None, "quiz"):
+        kb.append([InlineKeyboardButton("📚 آزمون از چند فصل", callback_data=f"mcstart:{subj_key}:{grade}")])
     kb.append([InlineKeyboardButton("🔙 بازگشت", callback_data=f"grade:{grade}")])
     await q.edit_message_text(f"کتاب {subj_label} {GRADE_NAMES[grade]}\nفصل را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb))
+async def on_iq_topic(update, ctx):
+    q = update.callback_query
+    await q.answer()
+    _, grade_str, topic_key = q.data.split(":")
+    grade = int(grade_str)
+    if topic_key not in IQ_TOPICS:
+        await q.edit_message_text("حوزه انتخاب‌شده معتبر نیست.")
+        return
+    ref = f"iq:{topic_key}"
+    kb = build_mode_keyboard("iq", grade, ref, back_cb=f"subj:iq:{grade}", section=ctx.user_data.get("section"))
+    await q.edit_message_text(f"🧠 {IQ_TOPICS[topic_key]['title']}\nچه فعالیتی می‌خواهید آماده شود؟", reply_markup=kb)
+
 async def on_chapter(update, ctx):
     q = update.callback_query
     await q.answer()
@@ -1144,13 +1225,13 @@ async def on_chapter(update, ctx):
     grade = int(grade_str)
     idx = int(idx_str)
     ref = f"c{idx}"
-    kb = build_mode_keyboard(subj_key, grade, ref, back_cb=f"subj:{subj_key}:{grade}")
+    kb = build_mode_keyboard(subj_key, grade, ref, back_cb=f"subj:{subj_key}:{grade}", section=ctx.user_data.get("section"))
     await q.edit_message_text("چه نوع محتوایی می‌خواهید؟", reply_markup=kb)
 async def show_mode_keyboard_again(update, ctx):
     q = update.callback_query; await q.answer()
     _, subj_key, grade_str, ref = q.data.split(":")
     grade = int(grade_str)
-    kb = build_mode_keyboard(subj_key, grade, ref)
+    kb = build_mode_keyboard(subj_key, grade, ref, section=ctx.user_data.get("section"))
     await q.edit_message_text("چه نوع محتوایی می‌خواهید؟", reply_markup=kb)
 
 async def on_mode_choice(update, ctx):
@@ -1161,11 +1242,37 @@ async def on_mode_choice(update, ctx):
     if mode == "sum":
         await q.edit_message_text("در حال آماده‌سازی خلاصه... ⏳")
         await send_summary_by_ref(update, ctx, grade, subj_key, ref); return
+    if mode in ("lesson", "content"):
+        label = "طرح درس" if mode == "lesson" else "محتوای آموزشی"
+        await q.edit_message_text(f"در حال طراحی {label} متناسب با پایه و مبحث... ⏳")
+        try:
+            source = await asyncio.to_thread(get_ref_content, subj_key, grade, ref)
+            data = await asyncio.to_thread(
+                generate_teacher_material, mode, GRADE_NAMES[grade], SUBJECTS[subj_key]["label"],
+                source["title"], source["text"], call_ai, parse_json_safe
+            )
+            safe_name = re.sub(r"[^\w\u0600-\u06FF]+", "_", source["title"])[:35]
+            html_out = f"cache/{mode}_{update.effective_chat.id}_{safe_name}.html"
+            await asyncio.to_thread(
+                create_teacher_material_html, html_out, mode, GRADE_NAMES[grade],
+                SUBJECTS[subj_key]["label"], source["title"], data
+            )
+        except Exception as exc:
+            print("Teacher material generation failed:", repr(exc)[:500])
+            await q.edit_message_text(f"ساخت {label} کامل نشد: {str(exc)[:150]}\nلطفاً دوباره تلاش کنید.")
+            return
+        await q.edit_message_text(f"✅ {label} آماده شد.")
+        with open(html_out, "rb") as file:
+            await update.effective_chat.send_document(
+                document=file, filename=f"{label}_{SUBJECTS[subj_key]['label']}.html",
+                caption=f"📚 {label}\n{SUBJECTS[subj_key]['label']} | {GRADE_NAMES[grade]}\n📖 {source['title']}"
+            )
+        return
     if mode == "game":
         counts = [5]
         row = [InlineKeyboardButton("۵ مرحله ماجراجویی", callback_data=f"qn:{n}:mix:m:game:{subj_key}:{grade}:{ref}") for n in counts]
         kb = [row, [InlineKeyboardButton("🔙 بازگشت", callback_data=f"mback:{subj_key}:{grade}:{ref}")]]
-        await q.edit_message_text("🎮 بازی تعاملی\nتعداد سوال را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb)); return
+        await q.edit_message_text("🎮 بازی تعاملی\nتعداد مراحل بازی را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb)); return
     if mode == "worksheet":
         kb = [[InlineKeyboardButton("🟢 آسان", callback_data=f"diff:e:worksheet:{subj_key}:{grade}:{ref}"), InlineKeyboardButton("🟡 متوسط", callback_data=f"diff:m:worksheet:{subj_key}:{grade}:{ref}"), InlineKeyboardButton("🔴 دشوار", callback_data=f"diff:h:worksheet:{subj_key}:{grade}:{ref}")], [InlineKeyboardButton("🔙 بازگشت", callback_data=f"mback:{subj_key}:{grade}:{ref}")]]
         await q.edit_message_text("📝 طراحی کاربرگ\nسطح را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb)); return
@@ -1368,7 +1475,7 @@ async def send_summary_by_ref(update, ctx, grade, subj_key, ref):
 # Page specific
 async def on_pgstart(update, ctx):
     q = update.callback_query; await q.answer()
-    grade = int(q.data.split(":")[1]); subs = GRADE_SUBJECTS.get(grade, ["math","farsi","science"])
+    grade = int(q.data.split(":")[1]); subs = [s for s in GRADE_SUBJECTS.get(grade, ["math","farsi","science"]) if s != "iq"]
     kb = [[InlineKeyboardButton(SUBJECTS[s]["label"], callback_data=f"pgsubj:{s}:{grade}")] for s in subs]
     await q.edit_message_text(f"{GRADE_NAMES[grade]} انتخاب شد.\nدرس را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(kb))
 
@@ -1445,12 +1552,48 @@ async def on_mc_done(update, ctx):
     ref = "mc" + ",".join(str(i) for i in indices)
     kb = build_mode_keyboard(
         mc["subj_key"], mc["grade"], ref,
-        back_cb=f"subj:{mc['subj_key']}:{mc['grade']}"
+        back_cb=f"subj:{mc['subj_key']}:{mc['grade']}",
+        section=ctx.user_data.get("section")
     )
     await q.edit_message_text(
         f"فصل‌های انتخاب‌شده: {len(indices)}\nچه محتوایی بسازیم؟",
         reply_markup=kb
     )
+# Persistent repository-level settings (GitHub Actions repository variables)
+def load_runtime_settings():
+    if not GH_TOKEN:
+        print("GH_TOKEN/GITHUB_TOKEN is unavailable; using default runtime settings.")
+        return
+    try:
+        url = f"https://api.github.com/repos/{GH_REPO}/actions/variables/SCHOOL_NAME"
+        response = requests.get(url, headers={"Authorization": f"Bearer {GH_TOKEN}", "Accept": "application/vnd.github+json"}, timeout=15)
+        if response.status_code == 200:
+            value = str(response.json().get("value", "")).strip()
+            if value: RUNTIME_SETTINGS["school_name"] = value[:60]
+        elif response.status_code != 404:
+            print("Could not load SCHOOL_NAME repository variable:", response.status_code, response.text[:200])
+    except Exception as exc:
+        print("Could not load persistent settings:", repr(exc)[:200])
+
+def save_school_name(value):
+    if not GH_TOKEN: return False, "توکن دسترسی پایدار تنظیم نشده است."
+    url = f"https://api.github.com/repos/{GH_REPO}/actions/variables/SCHOOL_NAME"
+    headers = {"Authorization": f"Bearer {GH_TOKEN}", "Accept": "application/vnd.github+json"}
+    try:
+        check = requests.get(url, headers=headers, timeout=15)
+        if check.status_code == 200:
+            response = requests.patch(url, headers=headers, json={"name": "SCHOOL_NAME", "value": value}, timeout=15)
+        elif check.status_code == 404:
+            response = requests.post(f"https://api.github.com/repos/{GH_REPO}/actions/variables", headers=headers, json={"name": "SCHOOL_NAME", "value": value}, timeout=15)
+        else:
+            return False, f"بررسی تنظیمات ناموفق بود (HTTP {check.status_code})."
+        if response.status_code in (201, 204):
+            RUNTIME_SETTINGS["school_name"] = value
+            return True, "نام آموزشگاه ذخیره شد."
+        return False, f"ذخیره تنظیمات ناموفق بود (HTTP {response.status_code})."
+    except Exception as exc:
+        return False, f"خطا در ذخیره تنظیمات: {str(exc)[:120]}"
+
 # Admin
 async def admin_cmd(update, ctx):
     if not is_admin(update.effective_user.id): await update.message.reply_text("⛔ فقط مدیر."); return
@@ -1484,10 +1627,62 @@ def trigger_github_cache_workflow():
 async def on_text_general(update, ctx):
     text = (update.message.text or "").strip()
     if "منوی اصلی" in text: ctx.user_data.pop("awaiting_tg_answer", None); await menu_home(update, ctx); return
-    if "انتخاب کتاب" in text: ctx.user_data.pop("awaiting_tg_answer", None); await menu_books(update, ctx); return
-    if "صفحه خاص" in text: ctx.user_data.pop("awaiting_tg_answer", None); await menu_page(update, ctx); return
+    if ctx.user_data.get("awaiting_assessment"):
+        parts = [part.strip() for part in text.split("|", 3)]
+        if len(parts) != 4 or not all(parts):
+            await update.message.reply_text("لطفاً اطلاعات را با همین قالب بفرستید:\nپایه سوم | علوم | فصل آب | شرح شواهد یادگیری دانش‌آموز")
+            return
+        grade_label, subject_label, topic, evidence = parts
+        ctx.user_data.pop("awaiting_assessment", None)
+        await update.message.reply_text("در حال تحلیل شواهد و آماده‌سازی بازخورد توصیفی... ⏳")
+        try:
+            assessment = await asyncio.to_thread(
+                generate_descriptive_assessment, grade_label, subject_label, topic,
+                evidence, call_ai, parse_json_safe
+            )
+            safe_topic = re.sub(r"[^\\w\\u0600-\\u06FF]+", "_", topic)[:35]
+            output = f"cache/assessment_{update.effective_chat.id}_{safe_topic}.html"
+            await asyncio.to_thread(create_assessment_html, output, grade_label, subject_label, topic, assessment)
+        except Exception as exc:
+            print("Descriptive assessment failed:", repr(exc)[:500])
+            await update.message.reply_text(f"ارزشیابی آماده نشد: {str(exc)[:160]}\nلطفاً شواهد را دقیق‌تر بنویسید.")
+            return
+        await update.message.reply_text(
+            f"سطح پیشنهادی: {assessment['level']}\nتوجه: ثبت نهایی فقط با تأیید معلم انجام می‌شود."
+        )
+        with open(output, "rb") as file:
+            await update.effective_chat.send_document(
+                document=file, filename=f"ارزشیابی_توصیفی_{subject_label}.html",
+                caption=f"📊 ارزشیابی توصیفی | {grade_label} | {subject_label}\n📖 {topic}"
+            )
+        return
+    section_routes = {
+        "طراحی آزمون": "quiz",
+        "طرح درس": "lesson",
+        "محتوای آموزشی": "content",
+        "طراحی کاربرگ": "worksheet",
+        "بازی و فعالیت": "game",
+    }
+    for label, section in section_routes.items():
+        if label in text:
+            await menu_books(update, ctx)
+            ctx.user_data["section"] = section
+            return
+    if "ارزشیابی توصیفی" in text:
+        ctx.user_data.clear()
+        ctx.user_data["awaiting_assessment"] = True
+        await update.message.reply_text(
+            "📊 برای تهیه بازخورد توصیفی، پایه، درس، مبحث و شواهد یادگیری را در یک پیام بنویسید.\n"
+            "قالب: پایه سوم | علوم | فصل آب | دانش‌آموز چرخه آب را درست توضیح می‌دهد اما در تشخیص تبخیر و میعان مشکل دارد.\n"
+            "لطفاً نام یا اطلاعات هویتی دانش‌آموز را ارسال نکنید. سطح نهایی را خود معلم تأیید می‌کند."
+        )
+        return
+    if "صفحه خاص" in text: await menu_page(update, ctx); return
     if "راهنما" in text: await menu_help(update, ctx); return
-    if "پنل مدیریت" in text: await admin_cmd(update, ctx); return
+    if "ابزارها و مدیریت" in text or "پنل مدیریت" in text:
+        if is_admin(update.effective_user.id): await admin_cmd(update, ctx)
+        else: await update.message.reply_text("این بخش فقط برای مدیر فعال است.")
+        return
     if ctx.user_data.get("awaiting_page"): await on_page_text(update, ctx); return
     if ctx.user_data.get("awaiting_tg_answer") and ctx.user_data.get("iq"):
         sess = ctx.user_data["iq"]; info = ctx.user_data["awaiting_tg_answer"]; idx = info["q_idx"]; qs = sess["qs"]
@@ -1503,8 +1698,11 @@ async def on_text_general(update, ctx):
     if ctx.user_data.get("awaiting_school"):
         if not is_admin(update.effective_user.id): return
         new_name = text[:60]
-        if new_name: RUNTIME_SETTINGS["school_name"] = new_name; await update.message.reply_text(f"✅ نام آموزشگاه به «{new_name}» تغییر یافت.")
-        else: await update.message.reply_text("نام نامعتبر.")
+        if new_name:
+            ok, message = await asyncio.to_thread(save_school_name, new_name)
+            await update.message.reply_text(("✅ " if ok else "❌ ") + message)
+        else:
+            await update.message.reply_text("نام نامعتبر.")
         ctx.user_data["awaiting_school"] = False; return
     await update.message.reply_text("لطفاً از منوی پایین استفاده کنید یا /start را بزنید.", reply_markup=main_menu_keyboard(update.effective_user.id))
 
@@ -1515,11 +1713,16 @@ async def error_handler(update, ctx):
     except Exception: pass
 
 def main():
+    if not BOT_TOKEN:
+        raise RuntimeError("BOT_TOKEN تنظیم نشده است.")
+    load_runtime_settings()
     app = ApplicationBuilder().token(BOT_TOKEN).build(); app.add_error_handler(error_handler)
     app.add_handler(CommandHandler("start", start)); app.add_handler(CommandHandler("admin", admin_cmd))
     app.add_handler(CallbackQueryHandler(on_enter, pattern=r"^enter$"))
+    app.add_handler(CallbackQueryHandler(on_home, pattern=r"^home$"))
     app.add_handler(CallbackQueryHandler(on_grade, pattern=r"^grade:"))
     app.add_handler(CallbackQueryHandler(on_subject, pattern=r"^subj:"))
+    app.add_handler(CallbackQueryHandler(on_iq_topic, pattern=r"^iqtopic:"))
     app.add_handler(CallbackQueryHandler(on_chapter, pattern=r"^ch:"))
     app.add_handler(CallbackQueryHandler(show_mode_keyboard_again, pattern=r"^mback:"))
     app.add_handler(CallbackQueryHandler(on_mode_choice, pattern=r"^mode:"))

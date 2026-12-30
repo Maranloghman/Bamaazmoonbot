@@ -261,6 +261,8 @@ def find_page_for_title(pages_norm, item, min_idx=0):
                     return idx
         return None
 
+    prefix, num = extract_chapter_info(title)
+
     for terms in (specific_terms, fallback_terms):
         if not terms:
             continue
@@ -279,7 +281,6 @@ def find_page_for_title(pages_norm, item, min_idx=0):
                     return later_numbered_page
             return page
 
-    prefix, num = extract_chapter_info(title)
     page = find_page_by_number(pages_norm, prefix, num, max(0, min_idx))
     if page is not None:
         return page

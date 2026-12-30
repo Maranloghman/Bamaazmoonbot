@@ -9,3 +9,4 @@ python-bidi
 matplotlib
 pillow
 python-docx
+pytesseract

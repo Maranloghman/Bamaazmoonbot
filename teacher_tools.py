@@ -79,11 +79,33 @@ def _normalized_match_text(value):
     return re.sub(r"[^\w]+", " ", text, flags=re.UNICODE).strip()
 
 
+_PEDAGOGICAL_TOKENS = {
+    "معلم", "دانش", "آموز", "کلاس", "گروه", "گروهی", "فردی", "متن", "درس",
+    "بند", "جمله", "واژه", "کلمه", "عبارت", "مفهوم", "پیام", "اصلی", "هدف",
+    "یادگیری", "آموزشی", "فعالیت", "مرحله", "مراحل", "تمرین", "پرسش", "سوال",
+    "پاسخ", "ارزشیابی", "توضیح", "توصیف", "مقایسه", "دسته", "بندی", "بررسی",
+    "استخراج", "پیدا", "مشخص", "بیان", "بازگو", "انتخاب", "مرتب", "نام", "نامگذاری",
+    "خواندن", "خوانش", "نوشتن", "نوشتاری", "خواند", "میخواند", "نویسد", "بنویسد",
+    "گفتگو", "گفت", "گو", "بحث", "ارائه", "نمایش", "نقاشی", "بازی", "جدول",
+    "ستون", "کارت", "تصویر", "کاغذ", "مداد", "دفتر", "کتاب", "تخته", "ماژیک",
+    "وسایل", "ابزار", "تکلیف", "خانه", "کوتاه", "روشن", "دقیق", "درست", "نادرست",
+    "دلیل", "چرا", "چگونه", "چطور", "کدام", "نتیجه", "نکته", "تجربه", "نظر",
+    "فکر", "پیشنهاد", "مرتبط", "مربوط", "متناسب", "مشارکت", "عملکرد", "پاسخگو",
+    "کند", "کنند", "خواهد", "بخواهد", "میخواهد", "میکند", "میدهند", "میدهد",
+    "میگوید", "میگو", "توصیفشده", "پایانی", "آغاز", "شروع", "پایان",
+}
+
+
 def _meaningful_tokens(value):
-    return {
-        token for token in _normalized_match_text(value).split()
-        if len(token) >= 3 and token not in _PERSIAN_STOPWORDS
-    }
+    result = set()
+    for token in _normalized_match_text(value).split():
+        if len(token) < 3 or token in _PERSIAN_STOPWORDS:
+            continue
+        result.add(token)
+        for suffix in ("ترین", "های", "ها", "تر", "ان", "ات", "ی", "یی", "مان", "تان", "ش"):
+            if len(token) > len(suffix) + 2 and token.endswith(suffix):
+                result.add(token[:-len(suffix)])
+    return result
 
 
 def _validate_source_quote(quote, source, field_name):
@@ -154,9 +176,14 @@ def _grounded_items(items, field_name, source, concepts, minimum, maximum):
         _validate_source_quote(evidence, source, field_name)
         evidence_tokens = _meaningful_tokens(evidence)
         item_tokens = _meaningful_tokens(text)
+        concept_tokens = _meaningful_tokens(concept_label)
         if (len(evidence_tokens.intersection(concept["tokens"])) < 1
-                or not item_tokens.intersection(evidence_tokens | _meaningful_tokens(concept_label))):
+                or not item_tokens.intersection(evidence_tokens | concept_tokens)):
             raise ValueError(f"یکی از موارد بخش «{field_name}» با شاهد متنی و مفهوم انتخاب‌شده هم‌خوان نیست.")
+        unsupported = item_tokens - _meaningful_tokens(source) - concept_tokens - _PEDAGOGICAL_TOKENS
+        if unsupported:
+            terms = "، ".join(sorted(unsupported)[:4])
+            raise ValueError(f"در بخش «{field_name}» واژه یا موضوع خارج از متن منبع دیده شد: {terms}")
         result.append(text)
         used_concepts.add(concept_key)
     return result, used_concepts

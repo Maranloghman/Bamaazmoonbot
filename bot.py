@@ -12,7 +12,7 @@ from telegram.ext import ApplicationBuilder, CommandHandler, CallbackQueryHandle
 from game_engine import generate_game_package, create_game_html as create_adventure_game_html
 from teacher_tools import generate_teacher_material, create_teacher_material_html
 from assessment_tools import generate_descriptive_assessment, create_assessment_html
-from question_validation import (is_supported_question_type, has_distinct_options, is_answer_index, is_true_false_answer, question_type_quotas, remaining_question_type_quotas, parse_requested_count)
+from question_validation import (is_supported_question_type, has_distinct_options, is_answer_index, is_true_false_answer, question_type_quotas, remaining_question_type_quotas, parse_requested_count, is_clear_question_text)
 from document_intake import (extract_document_text, DocumentIntakeError,
                               is_upload_session_expired, validate_upload_size)
 
@@ -468,7 +468,7 @@ def normalize_question_item(q):
     qtype = str(q.get("type", "mcq")).strip().lower()
     if not is_supported_question_type(qtype): return None
     qtext = normalize_math_text(str(q.get("q", "")).strip())
-    if not qtext: return None
+    if not is_clear_question_text(qtext): return None
     explain = normalize_math_text(str(q.get("explain", "")).strip())
     opts, ans = q.get("options", []), q.get("answer", None)
     if qtype == "mcq":

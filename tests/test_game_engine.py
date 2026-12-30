@@ -34,6 +34,40 @@ class GameEngineTests(unittest.TestCase):
         self.assertEqual(len(game["missions"]), 5)
         self.assertGreaterEqual(len({m["type"] for m in game["missions"]}), 3)
 
+    def test_prompt_includes_grade_appropriate_guidance(self):
+        captured = {}
+        payload = sample_game()
+        def fake_ai(prompt, json_mode=False):
+            captured["prompt"] = prompt
+            return json.dumps(payload, ensure_ascii=False)
+        generate_game_package("پایه دوم دبستان", "علوم", "آب", "متن", fake_ai, json.loads)
+        self.assertIn("پایه اول و دوم", captured["prompt"])
+
+    def test_rejects_empty_source_text(self):
+        def should_not_run(*args, **kwargs):
+            self.fail("AI should not run without source text")
+        with self.assertRaisesRegex(ValueError, "متن منبع"):
+            generate_game_package("پایه سوم", "علوم", "آب", " ", should_not_run, json.loads)
+
+    def test_rejects_duplicate_matching_labels(self):
+        payload = sample_game()
+        payload["missions"][0]["pairs"][1]["left"] = "آب"
+        with self.assertRaisesRegex(ValueError, "باید یکتا باشند"):
+            self.generate(payload)
+
+    def test_rejects_empty_order_items(self):
+        payload = sample_game()
+        payload["missions"][1]["items"][0] = ""
+        payload["missions"][1]["answer"][0] = ""
+        with self.assertRaisesRegex(ValueError, "مرتب‌سازی"):
+            self.generate(payload)
+
+    def test_rejects_duplicate_category_names(self):
+        payload = sample_game()
+        payload["missions"][2]["categories"][1]["name"] = "گروه الف"
+        with self.assertRaisesRegex(ValueError, "نام دسته‌های بازی"):
+            self.generate(payload)
+
     def test_rejects_game_with_only_one_activity_type(self):
         payload = sample_game()
         for mission in payload["missions"]:

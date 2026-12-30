@@ -131,6 +131,8 @@ def _validate_source_alignment(data, source):
     if len(core_message) < 25:
         raise ValueError("پیام اصلی درس به‌درستی استخراج نشده است.")
     _validate_source_quote(core_evidence, source, "پیام اصلی درس")
+    if not _meaningful_tokens(core_message).intersection(_meaningful_tokens(core_evidence)):
+        raise ValueError("پیام اصلی درس با شاهد نقل‌شده از متن ارتباط روشنی ندارد.")
 
     raw_concepts = alignment.get("concepts")
     if not isinstance(raw_concepts, list) or not 3 <= len(raw_concepts) <= 6:
@@ -154,6 +156,11 @@ def _validate_source_alignment(data, source):
         evidence_tokens.update(quote_tokens)
     if len(evidence_tokens) < 6:
         raise ValueError("مفاهیم استخراج‌شده تنوع کافی ندارند و احتمالاً فقط عنوان درس را بازگو می‌کنند.")
+    concept_token_sets = [item["tokens"] for item in concepts.values()]
+    for index, tokens in enumerate(concept_token_sets):
+        other_tokens = set().union(*(concept_token_sets[:index] + concept_token_sets[index + 1:]))
+        if not tokens - other_tokens:
+            raise ValueError("مفاهیم اصلی درس از یکدیگر به اندازه کافی متمایز نیستند.")
     return {
         "core_message": core_message,
         "core_evidence": core_evidence,
@@ -255,9 +262,10 @@ def generate_teacher_material(mode, grade, subject, chapter, source_text, call_a
         assessment, assessment_concepts = _grounded_items(data.get("assessment"), "ارزشیابی", source, alignment["concepts"], 3, 5)
         engage_items, engage_concepts = _grounded_items([data.get("engage")], "شروع جذاب", source, alignment["concepts"], 1, 1)
         homework_items, homework_concepts = _grounded_items([data.get("homework")], "تکلیف", source, alignment["concepts"], 1, 1)
-        covered = objective_concepts | step_concepts | activity_concepts | assessment_concepts | engage_concepts | homework_concepts
-        if len(covered) < 3:
-            raise ValueError("طرح درس فقط بخشی از متن را پوشش می‌دهد؛ مفاهیم اصلی درس به اندازه کافی در اهداف و فعالیت‌ها حضور ندارند.")
+        core_covered = objective_concepts | step_concepts | activity_concepts | assessment_concepts
+        covered = core_covered | engage_concepts | homework_concepts
+        if len(covered) < 3 or not set(alignment["concepts"]).issubset(core_covered):
+            raise ValueError("طرح درس فقط بخشی از متن را پوشش می‌دهد؛ همه مفاهیم اصلی باید در اهداف، مراحل، فعالیت‌ها یا ارزشیابی حضور داشته باشند.")
         prerequisites = _clean_list(data.get("prerequisites"), 300, 5)
         materials = _clean_list(data.get("materials"), 300, 8)
         if not materials:

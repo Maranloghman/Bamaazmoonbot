@@ -58,6 +58,10 @@ class GameEngineTests(unittest.TestCase):
         self.assertIn("function drawClassify", html)
         self.assertIn("function drawPuzzle", html)
         self.assertIn("ماجراجویی دانایی", html)
+        self.assertIn('aria-live="polite"', html)
+        self.assertIn('role="progressbar"', html)
+        self.assertIn("prefers-reduced-motion", html)
+        self.assertIn("این دو مورد با هم جور نیستند", html)
 
 
 if __name__ == "__main__":

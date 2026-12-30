@@ -363,8 +363,14 @@ def extract_book_data(pdf_path, titles_list=None):
             print("   [VERIFY 3:farsi] exact-title page hits:", hits)
             print("   [VERIFY 3:farsi] matched boundaries:", json.dumps(meta, ensure_ascii=False))
             for page_index in hits[:3]:
-                excerpt = clean_line(raw[page_index])[:500]
-                print(f"   [VERIFY 3:farsi] page {page_index + 1} excerpt: {excerpt}")
+                print(f"   [VERIFY 3:farsi] page {page_index + 1} raw_length: {len(raw[page_index])}")
+                print(f"   [VERIFY 3:farsi] page {page_index + 1} raw_repr: {raw[page_index]!r}")
+                for neighbor in range(max(0, page_index - 1), min(len(raw), page_index + 3)):
+                    print(f"   [VERIFY 3:farsi] nearby page {neighbor + 1} length={len(raw[neighbor])} text={clean_line(raw[neighbor])[:1200]}")
+            print("   [VERIFY 3:farsi] built chapters:", json.dumps(
+                [{"title": c["title"], "length": len(c["text"]), "start": clean_line(c["text"])[:180]}
+                 for c in build_chapters_from_pages(raw, meta)], ensure_ascii=False
+            ))
     if not meta or len(meta) < 2:
         outline_ch = extract_chapters_from_outline(doc)
         if len(outline_ch) >= 2: print(f"   outline: {len(outline_ch)}"); meta = outline_ch

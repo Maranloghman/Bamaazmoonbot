@@ -1726,19 +1726,30 @@ async def on_photo_upload(update, ctx):
 async def on_document_action(update, ctx):
     q = update.callback_query
     await q.answer()
-    action = q.data.split(":", 1)[1]
+    parts = q.data.split(":", 2)
+    action = parts[1] if len(parts) > 1 else ""
+    upload_id = parts[2] if len(parts) > 2 else ""
+    source = ctx.user_data.get("document_source")
+    if not source or upload_id != source.get("upload_id"):
+        await q.edit_message_text("این دکمه مربوط به فایل قبلی است یا نشست آن منقضی شده؛ لطفاً فایل را دوباره ارسال کنید.")
+        return
+    if is_upload_session_expired(source.get("uploaded_at")):
+        ctx.user_data.pop("document_source", None)
+        ctx.user_data.pop("awaiting_doc_details", None)
+        ctx.user_data.pop("awaiting_doc_upload_id", None)
+        await q.edit_message_text("مهلت استفاده از فایل تمام شده است؛ لطفاً فایل را دوباره ارسال کنید.")
+        return
     if action == "cancel":
         ctx.user_data.pop("document_source", None)
         ctx.user_data.pop("awaiting_doc_details", None)
+        ctx.user_data.pop("awaiting_doc_upload_id", None)
         await q.edit_message_text("فرآیند استفاده از فایل لغو شد.")
         return
     if action not in ("lesson", "content", "quiz", "worksheet"):
         await q.edit_message_text("درخواست نامعتبر است.")
         return
-    if not ctx.user_data.get("document_source"):
-        await q.edit_message_text("فایل قبلی در دسترس نیست؛ لطفاً دوباره فایل را ارسال کنید.")
-        return
     ctx.user_data["awaiting_doc_details"] = action
+    ctx.user_data["awaiting_doc_upload_id"] = upload_id
     await q.edit_message_text(
         "لطفاً پایه، درس و مبحث را با این قالب بفرستید:\n"
         "پایه سوم | علوم | فصل آب\n\n"
@@ -1748,9 +1759,17 @@ async def on_document_action(update, ctx):
 async def process_document_request(update, ctx, details_text):
     action = ctx.user_data.get("awaiting_doc_details")
     source = ctx.user_data.get("document_source")
-    if not action or not source:
+    expected_upload_id = ctx.user_data.get("awaiting_doc_upload_id")
+    if not action or not source or expected_upload_id != source.get("upload_id"):
         ctx.user_data.pop("awaiting_doc_details", None)
-        await update.message.reply_text("اطلاعات فایل در دسترس نیست؛ لطفاً فایل را دوباره ارسال کنید.")
+        ctx.user_data.pop("awaiting_doc_upload_id", None)
+        await update.message.reply_text("اطلاعات فایل در دسترس نیست یا فایل جدیدی جایگزین شده است؛ لطفاً دوباره فایل را انتخاب کنید.")
+        return
+    if is_upload_session_expired(source.get("uploaded_at")):
+        ctx.user_data.pop("document_source", None)
+        ctx.user_data.pop("awaiting_doc_details", None)
+        ctx.user_data.pop("awaiting_doc_upload_id", None)
+        await update.message.reply_text("مهلت استفاده از فایل تمام شده است؛ لطفاً فایل را دوباره ارسال کنید.")
         return
     parts = [part.strip() for part in details_text.split("|", 2)]
     if len(parts) != 3 or not all(parts):
@@ -1777,6 +1796,7 @@ async def process_document_request(update, ctx, details_text):
         await update.message.reply_text("نام درس با پایه انتخاب‌شده سازگار نیست؛ نام درس را مانند «علوم» یا «ریاضی» بنویسید.")
         return
     ctx.user_data.pop("awaiting_doc_details", None)
+    ctx.user_data.pop("awaiting_doc_upload_id", None)
     subject = SUBJECTS[subject_key]["label"]
     safe_topic = re.sub(r"[^\w\u0600-\u06FF]+", "_", topic)[:35] or "document"
     await update.message.reply_text("در حال آماده‌سازی خروجی بر اساس متن فایل... ⏳")

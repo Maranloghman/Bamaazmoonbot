@@ -95,6 +95,40 @@ class BuildCacheTests(unittest.TestCase):
             self.assertFalse(any(name.startswith("فصل ") for name in names), key)
         self.assertIn("درس ۹: بوی نرگس", [item["title"] for item in titles["3:farsi"]])
 
+    def test_supplemental_candidates_are_filtered_by_subject_structure(self):
+        candidates = [
+            {"page": 1, "title": "درس اول: عددنویسی"},
+            {"page": 3, "title": "فصل اول: عددنویسی و الگوها"},
+            {"page": 5, "title": "فصل دوم: کسر"},
+        ]
+        filtered = build_cache.filter_chapter_candidates_by_prefix(
+            candidates, build_cache.SUBJECT_CHAPTER_PREFIXES["math"]
+        )
+        self.assertEqual(
+            filtered,
+            [
+                {"page": 3, "title": "فصل اول: عددنویسی و الگوها"},
+                {"page": 5, "title": "فصل دوم: کسر"},
+            ],
+        )
+
+    def test_persian_supplemental_candidates_keep_lessons_not_chapters(self):
+        candidates = [
+            {"page": 1, "title": "فصل اول: آفرینش"},
+            {"page": 3, "title": "درس اول: آفریدگار زیبایی"},
+            {"page": 5, "title": "نگاره اول: سلام"},
+        ]
+        filtered = build_cache.filter_chapter_candidates_by_prefix(
+            candidates, build_cache.SUBJECT_CHAPTER_PREFIXES["farsi"]
+        )
+        self.assertEqual(
+            filtered,
+            [
+                {"page": 3, "title": "درس اول: آفریدگار زیبایی"},
+                {"page": 5, "title": "نگاره اول: سلام"},
+            ],
+        )
+
     def test_unreliable_book_has_no_fabricated_equal_section_chapters(self):
         pages = [
             "این صفحه فقط متن عادی دارد و عنوان درس مشخصی در آن نیست.",

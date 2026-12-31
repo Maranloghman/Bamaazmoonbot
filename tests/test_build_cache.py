@@ -161,7 +161,7 @@ class BuildCacheTests(unittest.TestCase):
     def test_structural_heading_is_detected_in_middle_of_page(self):
         lines = [f"متن توضیحی صفحه شماره {i}." for i in range(1, 16)]
         lines.insert(9, "فصل دوم: کسر")
-        headings = build_cache.extract_structural_headings("\\n".join(lines))
+        headings = build_cache.extract_structural_headings("\n".join(lines))
         self.assertIn(("فصل", "دوم", "کسر"), headings)
 
     def test_regex_extracts_multiple_headings_from_one_merged_line(self):

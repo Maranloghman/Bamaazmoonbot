@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import patch
 
@@ -85,6 +86,14 @@ class BuildCacheTests(unittest.TestCase):
                 {"page": 6, "title": "درس ۴: خانه"},
             ],
         )
+
+    def test_persian_title_mappings_do_not_contain_social_studies_chapter_names(self):
+        with open("data/titles.json", encoding="utf-8") as source:
+            titles = json.load(source)
+        for key in ("2:farsi", "3:farsi"):
+            names = [item["title"] for item in titles[key]]
+            self.assertFalse(any(name.startswith("فصل ") for name in names), key)
+        self.assertIn("درس ۹: بوی نرگس", [item["title"] for item in titles["3:farsi"]])
 
     def test_unreliable_book_has_no_fabricated_equal_section_chapters(self):
         pages = [

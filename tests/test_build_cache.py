@@ -180,6 +180,37 @@ class BuildCacheTests(unittest.TestCase):
         self.assertEqual(len(merged), 1)
         self.assertEqual(merged[0]["title"], "درس ۱۱: نویسنده")
 
+
+    def test_extracts_lesson_numbers_through_twentieth(self):
+        for word, number in [
+            ("سیزدهم", "13"),
+            ("چهاردهم", "14"),
+            ("پانزدهم", "15"),
+            ("نوزدهم", "19"),
+            ("بیستم", "20"),
+        ]:
+            self.assertEqual(
+                build_cache.extract_chapter_info(f"درس {word}: عنوان درس"),
+                ("درس", word),
+            )
+            pages = [f"متن آغازین\\nدرس {word}: عنوان درس"]
+            self.assertEqual(
+                build_cache.find_page_by_number(pages, "درس", number, 0),
+                0,
+            )
+
+    def test_title_search_terms_strip_persian_ordinal_prefix(self):
+        terms = build_cache.title_search_terms("درس سیزدهم: علی و معصومه")
+        self.assertIn("علیومعصومه", terms)
+        self.assertNotIn("درس سیزدهم: علی و معصومه", terms)
+
+    def test_persian_ordinal_and_numeric_title_boundaries_deduplicate(self):
+        merged = build_cache.merge_chapter_candidates(
+            [{"page": 2, "title": "درس ۱۳: علی و معصومه"}],
+            [{"page": 3, "title": "درس سیزدهم: علی و معصومه"}],
+        )
+        self.assertEqual(len(merged), 1)
+
     def test_unreliable_book_has_no_fabricated_equal_section_chapters(self):
         pages = [
             "این صفحه فقط متن عادی دارد و عنوان درس مشخصی در آن نیست.",

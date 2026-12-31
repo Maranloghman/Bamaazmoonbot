@@ -357,13 +357,18 @@ def extract_structural_headings(page_text):
     lines = [clean_line(line) for line in (page_text or "").splitlines() if clean_line(line)]
     if not lines:
         return []
-    selected = lines[:12]
-    if len(lines) > 12:
-        selected += lines[-6:]
+    # Chapter openers are not always in the first/last lines: some PDFs place
+    # the heading in the middle of a designed page. Scan short heading-like
+    # lines throughout the page, while rejecting long prose lines and matches
+    # buried deep inside a line.
     found = []
     seen = set()
-    for line in selected:
+    for line in lines:
+        if len(line) > 100:
+            continue
         for match in STRUCTURAL_HEADING_RE.finditer(line):
+            if match.start() > 12:
+                continue
             prefix = match.group("prefix")
             number = match.group("num")
             title = clean_line(match.group("title") or "")

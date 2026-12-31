@@ -347,6 +347,42 @@ def extract_chapters_by_regex(pages_norm):
         seen.add(key); chs.append({"page": i, "title": title})
     return chs
 
+def merge_chapter_candidates(primary, supplemental):
+    """Merge explicit titles with PDF outline/heading discoveries without duplicate lessons."""
+    merged = []
+    seen_pages = set()
+    identities = set()
+
+    def identity(title):
+        prefix, num = extract_chapter_info(title)
+        if prefix and num:
+            return (norm_compact(prefix), norm_compact(num))
+        return ("title", norm_compact(title))
+
+    for candidate in sorted(primary or [], key=lambda item: item["page"]):
+        page = candidate.get("page")
+        title = clean_line(str(candidate.get("title", "")))
+        if not isinstance(page, int) or page < 0 or not title or page in seen_pages:
+            continue
+        merged.append({"page": page, "title": title})
+        seen_pages.add(page)
+        identities.add(identity(title))
+
+    for candidate in sorted(supplemental or [], key=lambda item: item["page"]):
+        page = candidate.get("page")
+        title = clean_line(str(candidate.get("title", "")))
+        if not isinstance(page, int) or page < 0 or not title or page in seen_pages:
+            continue
+        key = identity(title)
+        if key in identities:
+            continue
+        merged.append({"page": page, "title": title})
+        seen_pages.add(page)
+        identities.add(key)
+
+    return sorted(merged, key=lambda item: item["page"])
+
+
 def build_chapters_from_pages(pages_raw, meta):
     out, total = [], len(pages_raw)
     for idx, ch in enumerate(meta):
@@ -380,12 +416,18 @@ def extract_book_data(pdf_path, titles_list=None):
                 [{"title": c["title"], "length": len(c["text"]), "start": clean_line(c["text"])[:180]}
                  for c in build_chapters_from_pages(raw, meta)], ensure_ascii=False
             ))
-    if not meta or len(meta) < 2:
-        outline_ch = extract_chapters_from_outline(doc)
-        if len(outline_ch) >= 2: print(f"   outline: {len(outline_ch)}"); meta = outline_ch
-    if not meta or len(meta) < 2:
-        regex_ch = extract_chapters_by_regex(norm)
-        if len(regex_ch) >= 2: print(f"   regex: {len(regex_ch)}"); meta = regex_ch
+    # Explicit title mappings are authoritative, but they may be incomplete.
+    # Always supplement them with the PDF's own outline and detectable page headings.
+    outline_ch = extract_chapters_from_outline(doc)
+    regex_ch = extract_chapters_by_regex(norm)
+    before = len(meta)
+    meta = merge_chapter_candidates(meta, outline_ch)
+    after_outline = len(meta)
+    meta = merge_chapter_candidates(meta, regex_ch)
+    if outline_ch:
+        print(f"   outline: {len(outline_ch)} (added {after_outline - before})")
+    if regex_ch:
+        print(f"   regex: {len(regex_ch)} (added {len(meta) - after_outline})")
     doc.close()
     if not meta or len(meta) < 2:
         print("⚠️ مرزبندی فصل‌ها قابل اطمینان نیست؛ از ساخت فصل‌های حدسی خودداری شد.")

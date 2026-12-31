@@ -60,6 +60,32 @@ class BuildCacheTests(unittest.TestCase):
         result = build_cache.find_chapters_by_titles(pages, titles)
         self.assertEqual(result, [{"page": 0, "title": "درس اول: آب"}])
 
+    def test_outline_and_regex_supplement_incomplete_title_mapping(self):
+        primary = [
+            {"page": 0, "title": "درس ۱: آب"},
+            {"page": 4, "title": "درس ۳: مدرسه"},
+        ]
+        outline = [
+            {"page": 0, "title": "درس ۱: آب"},
+            {"page": 2, "title": "درس ۲: ابر"},
+            {"page": 4, "title": "درس ۳: مدرسه"},
+        ]
+        regex = [
+            {"page": 2, "title": "درس ۲"},
+            {"page": 6, "title": "درس ۴: خانه"},
+        ]
+        merged = build_cache.merge_chapter_candidates(primary, outline)
+        merged = build_cache.merge_chapter_candidates(merged, regex)
+        self.assertEqual(
+            merged,
+            [
+                {"page": 0, "title": "درس ۱: آب"},
+                {"page": 2, "title": "درس ۲: ابر"},
+                {"page": 4, "title": "درس ۳: مدرسه"},
+                {"page": 6, "title": "درس ۴: خانه"},
+            ],
+        )
+
     def test_unreliable_book_has_no_fabricated_equal_section_chapters(self):
         pages = [
             "این صفحه فقط متن عادی دارد و عنوان درس مشخصی در آن نیست.",

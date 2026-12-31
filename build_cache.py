@@ -313,7 +313,7 @@ HEAD_RE = re.compile(
     re.MULTILINE,
 )
 
-def clean_line(ln): return re.sub(r"\\s+"," ",ln).strip()
+def clean_line(ln): return re.sub(r"\s+"," ",ln).strip()
 
 STRUCTURAL_HEADING_RE = re.compile(
     r"(?<![آ-یA-Za-z0-9])(?P<prefix>فصل|درس|بخش|واحد|تم|نگاره)\\s*[:.\\-]?\\s*"

@@ -150,7 +150,7 @@ class BuildCacheTests(unittest.TestCase):
     def test_number_match_finds_heading_embedded_in_footer_line(self):
         pages = [
             "متن صفحه قبلی.",
-            "متن پایانی\\nی بزرگ درس یازدهم: نویسنده",
+            "متن پایانی\nی بزرگ درس یازدهم: نویسنده",
             "متن درس دوازدهم.",
         ]
         self.assertEqual(
@@ -180,7 +180,7 @@ class BuildCacheTests(unittest.TestCase):
         self.assertEqual(len(merged), 1)
         self.assertEqual(merged[0]["title"], "درس ۱۱: نویسنده")
 
-    def test_unreliable_book_has_no_fabricated_equal_section_chapters(self):    def test_unreliable_book_has_no_fabricated_equal_section_chapters(self):
+    def test_unreliable_book_has_no_fabricated_equal_section_chapters(self):
         pages = [
             "این صفحه فقط متن عادی دارد و عنوان درس مشخصی در آن نیست.",
             "این هم یک صفحه دیگر بدون عنوان فصل یا درس است.",

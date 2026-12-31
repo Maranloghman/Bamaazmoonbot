@@ -193,7 +193,7 @@ class BuildCacheTests(unittest.TestCase):
                 build_cache.extract_chapter_info(f"درس {word}: عنوان درس"),
                 ("درس", word),
             )
-            pages = [build_cache.norm_fa(f"متن آغازین\\nدرس {word}: عنوان درس")]
+            pages = [build_cache.norm_fa(f"متن آغازین\nدرس {word}: عنوان درس")]
             self.assertEqual(
                 build_cache.find_page_by_number(pages, "درس", number, 0),
                 0,

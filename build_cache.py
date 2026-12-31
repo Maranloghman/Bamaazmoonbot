@@ -486,6 +486,21 @@ def extract_book_data(pdf_path, titles_list=None, allowed_prefixes=None):
         ]
         if missing_titles:
             print("   ⚠️ عنوان‌های دستیِ پیدا‌نشده:", " | ".join(missing_titles[:20]))
+            # Diagnostic output for unresolved headings.
+            for item in titles_list:
+                item_title = item.get("title", "") if isinstance(item, dict) else str(item)
+                if norm_compact(item_title) in matched_titles:
+                    continue
+                prefix, number = extract_chapter_info(item_title)
+                hits = []
+                if prefix and number:
+                    wanted = number if number.isdigit() else ORDINAL_MAP.get(number, number)
+                    for page_index, page_text in enumerate(norm):
+                        for found_prefix, found_number, found_title in extract_structural_headings(page_text):
+                            found_number = found_number if found_number.isdigit() else ORDINAL_MAP.get(found_number, found_number)
+                            if found_prefix == prefix and found_number == wanted:
+                                hits.append(f"p{page_index + 1}:{clean_line(found_title)[:35]}")
+                print("   [HEADING-DIAG]", item_title[:35], "=>", ", ".join(hits[:4]) if hits else "no structural heading detected")
         # Focused diagnostic: verify that the Grade 3 Persian lesson title exists
         # in the downloaded textbook and whether the title matcher found it.
         if any("بوی نرگس" in norm_fa(str(item.get("title", "") if isinstance(item, dict) else item)) for item in titles_list):

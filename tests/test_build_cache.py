@@ -112,6 +112,23 @@ class BuildCacheTests(unittest.TestCase):
             ],
         )
 
+    def test_science_supplemental_candidates_keep_lessons_and_chapters(self):
+        candidates = [
+            {"page": 1, "title": "درس اول: زنگ علوم"},
+            {"page": 3, "title": "فصل اول: علوم زندگی"},
+            {"page": 5, "title": "نگاره اول: سلام"},
+        ]
+        filtered = build_cache.filter_chapter_candidates_by_prefix(
+            candidates, build_cache.SUBJECT_CHAPTER_PREFIXES["science"]
+        )
+        self.assertEqual(
+            filtered,
+            [
+                {"page": 1, "title": "درس اول: زنگ علوم"},
+                {"page": 3, "title": "فصل اول: علوم زندگی"},
+            ],
+        )
+
     def test_persian_supplemental_candidates_keep_lessons_not_chapters(self):
         candidates = [
             {"page": 1, "title": "فصل اول: آفرینش"},

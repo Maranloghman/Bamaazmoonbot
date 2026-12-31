@@ -146,7 +146,41 @@ class BuildCacheTests(unittest.TestCase):
             ],
         )
 
-    def test_unreliable_book_has_no_fabricated_equal_section_chapters(self):
+
+    def test_number_match_finds_heading_embedded_in_footer_line(self):
+        pages = [
+            "متن صفحه قبلی.",
+            "متن پایانی\\nی بزرگ درس یازدهم: نویسنده",
+            "متن درس دوازدهم.",
+        ]
+        self.assertEqual(
+            build_cache.find_page_by_number(pages, "درس", "11", 0),
+            1,
+        )
+
+    def test_regex_extracts_multiple_headings_from_one_merged_line(self):
+        pages = [
+            "متن عادی.",
+            "ی بزرگ درس یازدهم: نویسنده درس دوازدهم: ایران عزیز",
+        ]
+        extracted = build_cache.extract_chapters_by_regex(pages)
+        self.assertEqual(
+            extracted,
+            [
+                {"page": 1, "title": "درس یازدهم: نویسنده"},
+                {"page": 1, "title": "درس دوازدهم: ایران عزیز"},
+            ],
+        )
+
+    def test_merge_deduplicates_digit_and_word_ordinals(self):
+        merged = build_cache.merge_chapter_candidates(
+            [{"page": 4, "title": "درس ۱۱: نویسنده"}],
+            [{"page": 5, "title": "درس یازدهم: نویسنده"}],
+        )
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(merged[0]["title"], "درس ۱۱: نویسنده")
+
+    def test_unreliable_book_has_no_fabricated_equal_section_chapters(self):    def test_unreliable_book_has_no_fabricated_equal_section_chapters(self):
         pages = [
             "این صفحه فقط متن عادی دارد و عنوان درس مشخصی در آن نیست.",
             "این هم یک صفحه دیگر بدون عنوان فصل یا درس است.",

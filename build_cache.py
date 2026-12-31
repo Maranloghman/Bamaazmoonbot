@@ -223,24 +223,20 @@ def title_search_terms(title):
     return out
 
 def find_page_by_number(pages_norm, prefix, num, min_idx):
-    if not prefix or not num: return None
-    num_str = str(num)
-    if num_str.isdigit():
-        pats = [re.compile(rf"^\s*{re.escape(prefix)}\s*{num_str}\b", re.MULTILINE)]
-        word = ORDINAL_REVERSE.get(num_str)
-        if word:
-            pats.append(re.compile(rf"^\s*{re.escape(prefix)}\s*{re.escape(word)}\b", re.MULTILINE))
-    else:
-        word = num
-        digit = ORDINAL_MAP.get(word)
-        pats = [re.compile(rf"^\s*{re.escape(prefix)}\s*{re.escape(word)}\b", re.MULTILINE)]
-        if digit:
-            pats.append(re.compile(rf"^\s*{re.escape(prefix)}\s*{digit}\b", re.MULTILINE))
-    for idx in range(min_idx, len(pages_norm)):
+    """Find a structural heading even when PDF extraction joins it to footer text."""
+    if not prefix or not num:
+        return None
+    wanted = str(num)
+    if not wanted.isdigit():
+        wanted = ORDINAL_MAP.get(wanted, wanted)
+    for idx in range(max(0, min_idx), len(pages_norm)):
         ptxt = pages_norm[idx]
-        if is_toc_page(ptxt): continue
-        head = "\n".join(ptxt.splitlines()[:25])
-        if any(p.search(head) for p in pats): return idx
+        if is_toc_page(ptxt):
+            continue
+        for found_prefix, found_num, _ in extract_structural_headings(ptxt):
+            normalized_num = found_num if found_num.isdigit() else ORDINAL_MAP.get(found_num, found_num)
+            if found_prefix == prefix and normalized_num == wanted:
+                return idx
     return None
 
 def find_page_for_title(pages_norm, item, min_idx=0):
@@ -319,6 +315,38 @@ HEAD_RE = re.compile(
 
 def clean_line(ln): return re.sub(r"\s+"," ",ln).strip()
 
+STRUCTURAL_HEADING_RE = re.compile(
+    r"(?<![آ-یA-Za-z0-9])(?P<prefix>فصل|درس|بخش|واحد|تم|نگاره)\s*[:.\-]?\s*"
+    r"(?P<num>[0-9]{1,2}|اول|دوم|سوم|چهارم|پنجم|ششم|هفتم|هشتم|نهم|دهم|یازدهم|دوازدهم|"
+    r"یک|دو|سه|چهار|پنج|شش|هفت|هشت|نه|ده|یازده|دوازده)"
+    r"(?:\s*[:.\-]?\s*(?P<title>[^\n]{0,55}?))?"
+    r"(?=\s+(?:فصل|درس|بخش|واحد|تم|نگاره)\s*[:.\-]?\s*"
+    r"(?:[0-9]{1,2}|اول|دوم|سوم|چهارم|پنجم|ششم|هفتم|هشتم|نهم|دهم|یازدهم|دوازدهم|"
+    r"یک|دو|سه|چهار|پنج|شش|هفت|هشت|نه|ده|یازده|دوازده)|$)"
+)
+
+def extract_structural_headings(page_text):
+    """Read headings in page header/footer zones, including headings merged with adjacent text."""
+    lines = [clean_line(line) for line in (page_text or "").splitlines() if clean_line(line)]
+    if not lines:
+        return []
+    selected = lines[:12]
+    if len(lines) > 12:
+        selected += lines[-6:]
+    found = []
+    seen = set()
+    for line in selected:
+        for match in STRUCTURAL_HEADING_RE.finditer(line):
+            prefix = match.group("prefix")
+            number = match.group("num")
+            title = clean_line(match.group("title") or "")
+            identity = (prefix, number)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            found.append((prefix, number, title))
+    return found
+
 def extract_chapters_from_outline(doc):
     try: toc = doc.get_toc(simple=True)
     except Exception: toc = []
@@ -337,23 +365,24 @@ def extract_chapters_from_outline(doc):
 
 def extract_chapters_by_regex(pages_norm):
     found = []
-    for i, ptxt in enumerate(pages_norm):
-        lines = [clean_line(l) for l in ptxt.splitlines() if clean_line(l)]
-        if not lines: continue
-        for l in lines[:12]:
-            if len(l) > 60: continue
-            m = HEAD_RE.match(l)
-            if m:
-                title = clean_line(l)
-                if not is_bad_code_title(title) and not is_sentence_like(title):
-                    found.append((i, title[:55]))
-                break
-    chs, seen = [], set()
-    for i, title in found:
-        key = (title, i//2)
-        if key in seen: continue
-        seen.add(key); chs.append({"page": i, "title": title})
-    return chs
+    for i, page_text in enumerate(pages_norm):
+        for prefix, number, heading_title in extract_structural_headings(page_text):
+            title = f"{prefix} {number}"
+            if heading_title:
+                title += f": {heading_title}"
+            title = clean_line(title)[:70]
+            if not is_bad_code_title(title) and not is_sentence_like(title):
+                found.append((i, title))
+    chapters, seen = [], set()
+    for page, title in found:
+        prefix, number = extract_chapter_info(title)
+        normalized_number = number if number and number.isdigit() else ORDINAL_MAP.get(number, number)
+        identity = (page, prefix, normalized_number)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        chapters.append({"page": page, "title": title})
+    return chapters
 
 def filter_chapter_candidates_by_prefix(candidates, allowed_prefixes):
     """Drop supplemental headings whose structural prefix is invalid for a subject."""
@@ -376,7 +405,8 @@ def merge_chapter_candidates(primary, supplemental):
     def identity(title):
         prefix, num = extract_chapter_info(title)
         if prefix and num:
-            return (norm_compact(prefix), norm_compact(num))
+            canonical_num = num if num.isdigit() else ORDINAL_MAP.get(num, num)
+            return (norm_compact(prefix), norm_compact(canonical_num))
         return ("title", norm_compact(title))
 
     for candidate in sorted(primary or [], key=lambda item: item["page"]):

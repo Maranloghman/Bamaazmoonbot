@@ -27,6 +27,14 @@ GRADE_SUBJECTS = {
     3: ["math", "farsi", "science", "social"], 4: ["math", "farsi", "science", "social"],
     5: ["math", "farsi", "science", "social"], 6: ["math", "farsi", "science", "social"],
 }
+
+# Restrict supplemental headings to the structural labels used by each subject.
+SUBJECT_CHAPTER_PREFIXES = {
+    "math": {"فصل"},
+    "farsi": {"درس", "نگاره"},
+    "science": {"درس"},
+    "social": {"درس", "فصل"},
+}
 BAD_WORDS = ["راهنمای معلم", "کتاب کار", "کار و تمرین", "پاسخ", "تمرین", "آزمون", "نگارش"]
 FA_NUM_MAP = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 ORDINAL_MAP = {"اول":"1","یک":"1","دوم":"2","دو":"2","سوم":"3","سه":"3","چهارم":"4","چهار":"4","پنجم":"5","پنج":"5","ششم":"6","شش":"6","هفتم":"7","هفت":"7","هشتم":"8","هشت":"8","نهم":"9","نه":"9","دهم":"10","ده":"10","یازدهم":"11","یازده":"11","دوازدهم":"12","دوازده":"12"}
@@ -347,6 +355,18 @@ def extract_chapters_by_regex(pages_norm):
         seen.add(key); chs.append({"page": i, "title": title})
     return chs
 
+def filter_chapter_candidates_by_prefix(candidates, allowed_prefixes):
+    """Drop supplemental headings whose structural prefix is invalid for a subject."""
+    if not allowed_prefixes:
+        return list(candidates or [])
+    filtered = []
+    for candidate in candidates or []:
+        prefix, _ = extract_chapter_info(candidate.get("title", ""))
+        if prefix in allowed_prefixes:
+            filtered.append(candidate)
+    return filtered
+
+
 def merge_chapter_candidates(primary, supplemental):
     """Merge explicit titles with PDF outline/heading discoveries without duplicate lessons."""
     merged = []
@@ -393,7 +413,7 @@ def build_chapters_from_pages(pages_raw, meta):
         if len(txt) > 80: out.append({"title": ch["title"], "text": txt})
     return out
 
-def extract_book_data(pdf_path, titles_list=None):
+def extract_book_data(pdf_path, titles_list=None, allowed_prefixes=None):
     doc = fitz.open(pdf_path)
     raw = [p.get_text("text") or "" for p in doc]
     norm = [norm_fa(p) for p in raw]
@@ -401,6 +421,14 @@ def extract_book_data(pdf_path, titles_list=None):
     if titles_list:
         meta = find_chapters_by_titles(norm, titles_list)
         print(f"   titles.json/override: {len(meta)} عنوان")
+        matched_titles = {norm_compact(item.get("title", "") if isinstance(item, dict) else str(item)) for item in meta}
+        missing_titles = [
+            item.get("title", "") if isinstance(item, dict) else str(item)
+            for item in titles_list
+            if norm_compact(item.get("title", "") if isinstance(item, dict) else str(item)) not in matched_titles
+        ]
+        if missing_titles:
+            print("   ⚠️ عنوان‌های دستیِ پیدا‌نشده:", " | ".join(missing_titles[:20]))
         # Focused diagnostic: verify that the Grade 3 Persian lesson title exists
         # in the downloaded textbook and whether the title matcher found it.
         if any("بوی نرگس" in norm_fa(str(item.get("title", "") if isinstance(item, dict) else item)) for item in titles_list):
@@ -420,6 +448,11 @@ def extract_book_data(pdf_path, titles_list=None):
     # Always supplement them with the PDF's own outline and detectable page headings.
     outline_ch = extract_chapters_from_outline(doc)
     regex_ch = extract_chapters_by_regex(norm)
+    if allowed_prefixes:
+        outline_before, regex_before = len(outline_ch), len(regex_ch)
+        outline_ch = filter_chapter_candidates_by_prefix(outline_ch, allowed_prefixes)
+        regex_ch = filter_chapter_candidates_by_prefix(regex_ch, allowed_prefixes)
+        print(f"   subject filter: outline {outline_before}->{len(outline_ch)}, regex {regex_before}->{len(regex_ch)}")
     before = len(meta)
     meta = merge_chapter_candidates(meta, outline_ch)
     after_outline = len(meta)
@@ -459,7 +492,7 @@ def main():
             titles_list = OVERRIDE_TITLES.get(key) or titles_cfg.get(key)
             try:
                 pdf_path = download_pdf(bid)
-                data = extract_book_data(pdf_path, titles_list=titles_list)
+                data = extract_book_data(pdf_path, titles_list=titles_list, allowed_prefixes=SUBJECT_CHAPTER_PREFIXES.get(subj_key))
                 chapters_data[bid] = data
                 print("   📖", len(data["chapters"]), "فصل |", " | ".join(c["title"][:20] for c in data["chapters"][:5]))
             except Exception as e: print("   ❌", bid, e)

@@ -196,16 +196,25 @@ def load_titles_config():
     return {}
 
 def is_toc_page(ptxt):
-    lines = [l.strip() for l in ptxt.splitlines() if l.strip()]
-    if len(lines) < 5: return False
-    hits = sum(
-        1 for line in lines[:25]
-        if re.search(
-            rf"^(?:فصل|درس|بخش|واحد|تم|نگاره)\s*(?:[0-9۰-۹]?|{ORDINAL_PATTERN})",
-            norm_fa(line),
-        )
+    """Detect contents pages even when PDF extraction flattens or lengthens them."""
+    text = norm_fa(ptxt or "")
+    if not text.strip():
+        return False
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if re.search(r"(^|\\s)فهرست(\\s|$)", text[:500]):
+        return True
+    page_numbers = re.findall(r"(?<![0-9])\\d{1,3}(?![0-9])", text)
+    structural_labels = re.findall(
+        rf"(?:فصل|درس|بخش|واحد|تم|نگاره)\\s*(?:[0-9۰-۹]+|{ORDINAL_PATTERN})",
+        text,
     )
-    return hits >= 3 and len(ptxt) < 1800
+    dotted_leaders = re.findall(r"(?:\\.{3,}|…{2,}|·{3,})", text)
+    if len(text) < 5000 and len(page_numbers) >= 3:
+        if len(structural_labels) >= 2 or (len(lines) <= 3 and structural_labels):
+            return True
+        if len(dotted_leaders) >= 2:
+            return True
+    return False
 
 def extract_chapter_info(title):
     t = norm_fa(title)
@@ -218,10 +227,10 @@ def extract_chapter_info(title):
     return None, None
 
 def title_search_terms(title):
-    """Return deterministic, title-specific search terms before generic lesson numbers."""
+    """Return only complete, distinctive title terms; avoid broad fragments."""
     t = norm_fa(title)
     clean = re.sub(
-        rf"^(?:فصل|درس|بخش|واحد|تم|نگاره)\s*(?:[0-9۰-۹]+|{ORDINAL_PATTERN})\s*[:.\-]?\s*",
+        rf"^(?:فصل|درس|بخش|واحد|تم|نگاره)\\s*(?:[0-9۰-۹]+|{ORDINAL_PATTERN})\\s*[:.\\-]?\\s*",
         "",
         t,
     ).strip()
@@ -234,20 +243,6 @@ def title_search_terms(title):
 
     if clean:
         add(clean)
-        parts = clean.split()
-        if len(parts) >= 2:
-            add(" ".join(parts[:2]))
-            add(" ".join(parts[-2:]))
-    prefix, num = extract_chapter_info(title)
-    if prefix and num:
-        if num.isdigit():
-            word = ORDINAL_REVERSE.get(num)
-            if word:
-                add(f"{prefix} {word}")
-        else:
-            digit = ORDINAL_MAP.get(num)
-            if digit:
-                add(f"{prefix} {digit}")
     add(t)
     return out
 
@@ -273,52 +268,30 @@ def find_page_for_title(pages_norm, item, min_idx=0):
         if isinstance(item.get("page"), int) and item["page"] > 0:
             return item["page"] - 1
         title = item.get("title", "")
-        search = item.get("search") or title
     else:
         title = str(item)
-        search = title
 
-    # Search the actual lesson name first. A generic term such as "درس ۹"
-    # must not win over the distinctive title "بوی نرگس".
+    # Match the complete distinctive title near the page opening. Avoid partial
+    # fragments and generic lesson-number searches across the entire book.
     specific_terms = title_search_terms(title)
-    fallback_terms = [term for term in title_search_terms(search) if term not in specific_terms]
-
-    def find_terms(terms, start, in_heading=True):
-        for term in terms:
-            for idx in range(start, len(pages_norm)):
-                ptxt = pages_norm[idx]
-                if is_toc_page(ptxt):
-                    continue
-                area = "\n".join(ptxt.splitlines()[:25]) if in_heading else ptxt
-                if term and term in norm_compact(area):
-                    return idx
-        return None
-
     prefix, num = extract_chapter_info(title)
+    start = max(0, min_idx)
+    for term in specific_terms:
+        for idx in range(start, len(pages_norm)):
+            ptxt = pages_norm[idx]
+            if is_toc_page(ptxt):
+                continue
+            opening = "\\n".join(ptxt.splitlines()[:12])
+            if term and term in norm_compact(opening):
+                if len(clean_line(ptxt)) < 120:
+                    later = find_page_by_number(pages_norm, prefix, num, idx + 1)
+                    if later is not None:
+                        return later
+                return idx
 
-    for terms in (specific_terms, fallback_terms):
-        if not terms:
-            continue
-        page = find_terms(terms, max(0, min_idx), True)
-        if page is None:
-            page = find_terms(terms, max(0, min_idx), False)
-        if page is not None:
-            # Some textbooks place consecutive lesson titles on a nearly empty
-            # divider page. If the distinctive title is found there, prefer a
-            # later full-content page carrying the same lesson number.
-            if len(clean_line(pages_norm[page])) < 120:
-                later_numbered_page = find_page_by_number(
-                    pages_norm, prefix, num, page + 1
-                )
-                if later_numbered_page is not None:
-                    return later_numbered_page
-            return page
-
-    page = find_page_by_number(pages_norm, prefix, num, max(0, min_idx))
-    if page is not None:
-        return page
-
-    return None
+    # If the full title is not extractable, require the exact structural
+    # heading number instead of accepting an incidental body-text mention.
+    return find_page_by_number(pages_norm, prefix, num, start)
 
 def find_chapters_by_titles(pages_norm, titles_list):
     """Keep only chapter boundaries found in the PDF; never invent page positions."""

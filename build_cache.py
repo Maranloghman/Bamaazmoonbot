@@ -357,13 +357,22 @@ def extract_structural_headings(page_text):
     lines = [clean_line(line) for line in (page_text or "").splitlines() if clean_line(line)]
     if not lines:
         return []
-    selected = lines[:12]
-    if len(lines) > 12:
-        selected += lines[-6:]
+    # Chapter openers are not always in the first/last lines: some PDFs place
+    # the heading in the middle of a designed page. Scan short heading-like
+    # lines throughout the page, while rejecting long prose lines and matches
+    # buried deep inside a line.
     found = []
     seen = set()
-    for line in selected:
+    for line in lines:
+        if len(line) > 100:
+            continue
+        line_has_heading = False
         for match in STRUCTURAL_HEADING_RE.finditer(line):
+            # The first heading must be near the line start. Once a genuine
+            # heading has been found, allow further headings on that same
+            # merged PDF line (for example, two consecutive lesson openers).
+            if match.start() > 12 and not line_has_heading:
+                continue
             prefix = match.group("prefix")
             number = match.group("num")
             title = clean_line(match.group("title") or "")
@@ -372,6 +381,7 @@ def extract_structural_headings(page_text):
                 continue
             seen.add(identity)
             found.append((prefix, number, title))
+            line_has_heading = True
     return found
 
 def extract_chapters_from_outline(doc):

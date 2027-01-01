@@ -256,10 +256,11 @@ class BuildCacheTests(unittest.TestCase):
         result = build_cache.extract_chapters_by_regex(pages)
         self.assertEqual([item["page"] for item in result], [1, 2])
 
-    def test_page_text_extraction_requests_visual_reading_order(self):
+    def test_page_text_extraction_preserves_native_rtl_reading_order(self):
         page = FakePage("فصل اول\\nمتن فصل")
         self.assertEqual(build_cache.extract_page_text(page), "فصل اول\\nمتن فصل")
-        self.assertTrue(page.sort_requested)
+        # Geometric sorting can scramble Persian right-to-left text.
+        self.assertIsNone(page.sort_requested)
 
 
 if __name__ == "__main__":

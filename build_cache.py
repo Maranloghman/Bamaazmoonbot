@@ -366,8 +366,12 @@ def extract_structural_headings(page_text):
     for line in lines:
         if len(line) > 100:
             continue
+        line_has_heading = False
         for match in STRUCTURAL_HEADING_RE.finditer(line):
-            if match.start() > 12:
+            # The first heading must be near the line start. Once a genuine
+            # heading has been found, allow further headings on that same
+            # merged PDF line (for example, two consecutive lesson openers).
+            if match.start() > 12 and not line_has_heading:
                 continue
             prefix = match.group("prefix")
             number = match.group("num")
@@ -377,6 +381,7 @@ def extract_structural_headings(page_text):
                 continue
             seen.add(identity)
             found.append((prefix, number, title))
+            line_has_heading = True
     return found
 
 def extract_chapters_from_outline(doc):

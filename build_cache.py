@@ -201,14 +201,14 @@ def is_toc_page(ptxt):
     if not text.strip():
         return False
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if re.search(r"(^|\\s)فهرست(\\s|$)", text[:500]):
+    if re.search(r"(^|\s)فهرست(\s|$)", text[:500]):
         return True
-    page_numbers = re.findall(r"(?<![0-9])\\d{1,3}(?![0-9])", text)
+    page_numbers = re.findall(r"(?<![0-9])\d{1,3}(?![0-9])", text)
     structural_labels = re.findall(
-        rf"(?:فصل|درس|بخش|واحد|تم|نگاره)\\s*(?:[0-9۰-۹]+|{ORDINAL_PATTERN})",
+        rf"(?:فصل|درس|بخش|واحد|تم|نگاره)\s*(?:[0-9۰-۹]+|{ORDINAL_PATTERN})",
         text,
     )
-    dotted_leaders = re.findall(r"(?:\\.{3,}|…{2,}|·{3,})", text)
+    dotted_leaders = re.findall(r"(?:\.{3,}|…{2,}|·{3,})", text)
     if len(text) < 5000 and len(page_numbers) >= 3:
         if len(structural_labels) >= 2 or (len(lines) <= 3 and structural_labels):
             return True
@@ -230,7 +230,7 @@ def title_search_terms(title):
     """Return only complete, distinctive title terms; avoid broad fragments."""
     t = norm_fa(title)
     clean = re.sub(
-        rf"^(?:فصل|درس|بخش|واحد|تم|نگاره)\\s*(?:[0-9۰-۹]+|{ORDINAL_PATTERN})\\s*[:.\\-]?\\s*",
+        rf"^(?:فصل|درس|بخش|واحد|تم|نگاره)\s*(?:[0-9۰-۹]+|{ORDINAL_PATTERN})\s*[:.\-]?\s*",
         "",
         t,
     ).strip()
@@ -281,7 +281,7 @@ def find_page_for_title(pages_norm, item, min_idx=0):
             ptxt = pages_norm[idx]
             if is_toc_page(ptxt):
                 continue
-            opening = "\\n".join(ptxt.splitlines()[:12])
+            opening = "\n".join(ptxt.splitlines()[:12])
             if term and term in norm_compact(opening):
                 if len(clean_line(ptxt)) < 120:
                     later = find_page_by_number(pages_norm, prefix, num, idx + 1)

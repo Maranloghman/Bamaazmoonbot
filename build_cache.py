@@ -511,6 +511,23 @@ def extract_book_data(pdf_path, titles_list=None, allowed_prefixes=None):
                             if found_prefix == prefix and found_number == wanted:
                                 hits.append(f"p{page_index + 1}:{clean_line(found_title)[:35]}")
                 print("   [HEADING-DIAG]", item_title[:35], "=>", ", ".join(hits[:4]) if hits else "no structural heading detected")
+                # Check whether the lesson's distinctive wording exists anywhere
+                # in the PDF, even when no structural opener was detected.
+                title_hits = []
+                for term in title_search_terms(item_title):
+                    for page_index, page_text in enumerate(norm):
+                        if term and term in norm_compact(page_text):
+                            title_hits.append(
+                                f"p{page_index + 1}:{clean_line(page_text)[:100]}"
+                            )
+                            break
+                    if len(title_hits) >= 3:
+                        break
+                print("   [TITLE-DIAG]", item_title[:35], "=>",
+                      " | ".join(title_hits) if title_hits else "no title phrase found")
+            print("   [BOUNDARY-DIAG]", ", ".join(
+                f"p{item['page'] + 1}:{item['title'][:30]}" for item in meta
+            ))
         # Focused diagnostic: verify that the Grade 3 Persian lesson title exists
         # in the downloaded textbook and whether the title matcher found it.
         if any("بوی نرگس" in norm_fa(str(item.get("title", "") if isinstance(item, dict) else item)) for item in titles_list):

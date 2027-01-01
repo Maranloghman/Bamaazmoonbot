@@ -457,9 +457,9 @@ def build_chapters_from_pages(pages_raw, meta):
     return out
 
 def extract_page_text(page):
-    """Extract text in visual reading order; fall back for older PyMuPDF builds."""
+    """Preserve native text order; geometric sorting can scramble RTL Persian."""
     try:
-        return page.get_text("text", sort=True) or ""
+        return page.get_text("text") or ""
     except TypeError:
         return page.get_text("text") or ""
 

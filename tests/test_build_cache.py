@@ -36,6 +36,25 @@ class BuildCacheTests(unittest.TestCase):
         item = {"title": "درس ۹: بوی نرگس", "search": "درس ۹"}
         self.assertEqual(build_cache.find_page_for_title(pages, item), 1)
 
+    def test_long_contents_page_is_detected_and_skipped(self):
+        contents = "فهرست\\n" + ("فصل ۱ عدد و الگوها ۱۲\\nفصل ۲ کسر ۳۴\\n" * 90)
+        pages = [contents, "فصل ۱: عدد و الگوها\\nمتن واقعی فصل اول."]
+        self.assertTrue(build_cache.is_toc_page(contents))
+        self.assertEqual(
+            build_cache.find_page_for_title(
+                pages, {"title": "فصل ۱: عدد و الگوها", "search": "فصل ۱"}
+            ),
+            1,
+        )
+
+    def test_partial_title_fragment_does_not_match_body_text(self):
+        pages = [
+            "در این بخش نسبت و تناسب را مرور می‌کنیم، اما عنوان فصل نیست.",
+            "فصل سوم: نسبت، تناسب و درصد\\nمتن واقعی فصل.",
+        ]
+        item = {"title": "فصل ۳: نسبت، تناسب و درصد", "search": "فصل ۳"}
+        self.assertEqual(build_cache.find_page_for_title(pages, item), 1)
+
     def test_shared_empty_title_page_uses_later_lesson_body_page(self):
         pages = [
             "متن پایان درس هشتم و تمرین‌ها.",

@@ -374,8 +374,11 @@ def extract_chapters_from_outline(doc):
     return out
 
 def extract_chapters_by_regex(pages_norm):
+    """Extract structural headings from content pages, never from the table of contents."""
     found = []
     for i, page_text in enumerate(pages_norm):
+        if is_toc_page(page_text):
+            continue
         for prefix, number, heading_title in extract_structural_headings(page_text):
             title = f"{prefix} {number}"
             if heading_title:
@@ -453,9 +456,17 @@ def build_chapters_from_pages(pages_raw, meta):
         if len(txt) > 80: out.append({"title": ch["title"], "text": txt})
     return out
 
+def extract_page_text(page):
+    """Extract text in visual reading order; fall back for older PyMuPDF builds."""
+    try:
+        return page.get_text("text", sort=True) or ""
+    except TypeError:
+        return page.get_text("text") or ""
+
+
 def extract_book_data(pdf_path, titles_list=None, allowed_prefixes=None):
     doc = fitz.open(pdf_path)
-    raw = [p.get_text("text") or "" for p in doc]
+    raw = [extract_page_text(p) for p in doc]
     norm = [norm_fa(p) for p in raw]
     meta = []
     if titles_list:
